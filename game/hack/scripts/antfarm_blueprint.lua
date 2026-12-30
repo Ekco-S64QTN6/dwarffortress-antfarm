@@ -99,11 +99,11 @@ local PLAN = {
     {bp = '/central_stairs', level = 'stairs_top', gate = 'none', orders = false,
      repeat_down = true,
      note = 'spiral stairs linking the farming level down to industry'},
-    -- The still, the food stockpiles and the starting workshops live here.
+    -- Starting workshops and stockpiles. No still: /farming2 brings the first one.
     -- Dreamfort: "Run after initial trees are cleared" -- surface only.
     {bp = '/surface2',     level = 'surface',  gate = 'dig',   orders = true,
      gate_levels = {'surface'},
-     note = 'starting workshops and stockpiles (still + food)'},
+     note = 'starting workshops and stockpiles'},
     -- Dreamfort: "Run when channels are dug and the additional designated
     -- trees are cleared" -- that work is on the surface, not the farm level.
     {bp = '/farming1',     level = 'farming',  gate = 'dig',   orders = false,

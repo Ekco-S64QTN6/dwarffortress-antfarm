@@ -222,7 +222,9 @@ live announcement feed, family relationships cross-referenced against the
 exported Legends archive, and a narrative story card that calls out strange
 moods and combat.
 
-Defence is automatic: name a lever `gate`, `drawbridge`, `portcullis`,
+Defence is automatic: the bot connects Dreamfort's gates to their levers, closes them
+on an army or a great beast, and opens them again when it is gone. To enrol a lever of
+your own, name it `gate`, `drawbridge`, `portcullis`,
 `floodgate`, `lockdown` or `defence` in game (`q` → the lever → `N`) and a
 dangerous event queues a high-priority pull on it. The keyword list is
 deliberately narrow — it used to include `door`, which matched *"Pantry Door"*
@@ -404,7 +406,7 @@ cd game && ./df -gen 1 RANDOM TOLKIEN_EPIC_MEDIUM
 > This world is deliberately hostile — 40 titans, 80 demons, night creatures and
 > werebeasts. Antfarm has **partial military and defensive automation**:
 > `antfarm_defence` maintains entrance traps and restraints, `antfarm_lever`
-> can pull enrolled gates on dangerous events, and `antfarm_military` creates
+> closes the gates on an army or a great beast and opens them afterwards, and `antfarm_military` creates
 > squads through DF's own military screen (verified live 2026-11-01), enlists
 > into them and tunes training schedules. There is still no fully verified
 > tactical response or burrow-evacuation policy. Do not

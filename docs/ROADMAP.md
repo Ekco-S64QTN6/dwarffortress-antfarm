@@ -1,13 +1,48 @@
 # Remaining work
 
-Updated 2026-11-01 after the live-smoke capture and workforce/order reliability fixes. See
+Updated 2026-12-29 after playing forts headlessly for years of game time. See
 [`FORT-CHECKLIST.md`](FORT-CHECKLIST.md) for what a fort needs and how to check it
 with one command, and [`REVIEW-2026-10-31.md`](REVIEW-2026-10-31.md) for the
 finding-by-finding review of the earlier report.
 
 ---
 
-## 0. This session
+## 0. What kills an unattended fort (2026-12-29)
+
+Found by playing forts from embark with `tools/headless.sh`, not by reading code. Every row was
+seen in a running fort and is now handled there without help.
+
+| What happened | What the bot does now |
+| :-- | :-- |
+| No order was ever validated: DF looks officers up in `assignments_by_type`, which it only fills on loading a save | `antfarm_nobles` registers every appointment there; manager and bookkeeper get an office of their own |
+| A stockpile over an undug stair tile split the fort in two; seven starved beside a full larder | `antfarm_blueprint` keeps the shaft clear, `antfarm_rescue` compares where dwarves and stores are and reopens the way |
+| Damp stone under a pond: DF dropped three designations and 100 behind them waited for ever | While a dig gate is shut, the level's blueprint is applied again wherever no water would come in |
+| Buildings lost to a cancelled job or a stockpile were never placed again (roof, walls, doors) | Finished steps are dry-run every ten minutes and touched up |
+| One builder for 140 walls while a third of the fort was idle | Builders follow the number of waiting walls; the next step whose gate is open goes first |
+| 0 drink in summer: the still waits behind a dig gate, and standing orders swallowed the emergency ones | An emergency still, and one-time orders counted on their own |
+| Fighters lay in bed for good for want of a bandage | Thread, cloth and plant processing on demand; cloth on the shopping list |
+| A brawl turned lethal and never ended: 19 dwarves ran for two months and died of thirst | A fight between citizens is ended after half a day if deadly, two days if not; never one with a berserk dwarf |
+| Whoever was outside when the gates closed stayed outside; Dreamfort's "Siege" alert had no area | `antfarm_lever` draws the area (all below ground, and the levers) and sounds the alert while the danger lasts |
+| Gates closed on a raid and stayed closed | They open again when the enemy is gone; traps stand in front of the gate, with a lane for wagons |
+| Ghosts, because nobody was buried | Stone coffins and blank slabs on stock, memorials for whoever cannot be buried |
+
+### Still open
+
+1. **Stress in an old fort.** A fort that lost people early carries it for years: injuries, trauma,
+   dead friends and ghosts, then tantrums, then more dead. A fort that never starved has none of it
+   (median stress -188 after half a year, against 1,900 and 8,600). Nothing yet helps a dwarf who is already
+   haggard; ending fights and burying the dead only stops it from getting worse.
+2. **Rooms.** Dreamfort's query blueprints run before the furniture stands and are not repeated.
+   Offices and bedrooms have their own module; dining room, tombs and barracks do not.
+3. **Wasted orders:** gem cutting without gems, meals without ingredients, slabs waiting in a shop
+   somebody else needs.
+4. **Not yet seen live:** buying barrels and cloth from a caravan, farm plots on the surface, the plan
+   falling back to its saved copy after a crash.
+5. From the older list: justice (3.3), targeted mining (3.4), the arbiter (3.7).
+
+---
+
+## 0a. Sessions of 2026-10-31 and 11-01
 
 ### Fixed and verified on a live fort
 
@@ -42,40 +77,13 @@ finding-by-finding review of the earlier report.
    Lua suite and full no-game CI pass. Manager validation, actual item production,
    room ownership/extents and completed bedroom quality still need checking on a
    disposable live fort.
-2. **Work orders were not issuing at all.** 61 manager orders, every one
-   `status.validated = false`, and no jobs at the still or carpenter — so no beds,
-   no booze, nothing. Cause not established. The manager was appointed and had no
-   office, which is the obvious suspect, but an earlier fort in the same setup
-   completed `Brew drink from plant` with no office either, so that explanation is
-   unproven. **Diagnose this before anything else**: it blocks the entire
-   production economy, and both the bed and booze failures above are downstream
-   of it.
-
-   A new **read-only** diagnostic is now available:
-   `cd game && ./dfhack-run antfarm_orders audit`. It reports the current validated /
-   unvalidated / unknown and active / inactive / unknown counts, plus impossible
-   orders, stalled jobs and unmet job-item requirements. It reads the status bits
-   but never writes them. Capture this output before changing the manager, office,
-   work-order definitions or labour assignments. The
-   [DF 0.47.05 Manager reference](https://dwarffortresswiki.org/index.php/DF2014:Manager#Work_orders)
-   says that at 20+ citizens the manager must visit their office to validate
-   orders. The audit now independently checks whether the manager's assigned
-   historical figure owns a defined chair-room, reporting `present`,
-   `missing`, `manager_missing`, `not_required` (below 20 citizens), or
-   `unknown`. A missing office is a strong hypothesis for a mature fort, but the
-   population and office state at the time of the original 61-order capture were
-   not preserved; keep the diagnosis open until the audit is run on that save.
-
-   **Live measurement, 2026-10-31 (`region1`, Erushavuz, 7 citizens, no manager
-   office, `not_required`):** 46 orders imported from `library/basic` while the
-   game was paused showed `validated=no` on every one. Two in-game days after the
-   watchdog unpaused, 50 of 53 were validated (the 3 stragglers had just been
-   created by `/surface2`); about nine days after load all 53 were, with 17
-   active and the first order-driven jobs (MakeTool, MakeCage, MakeBucket,
-   ConstructSplint) at workshops. So below 20 citizens validation works without
-   an office, and needs only game time. **An audit taken while paused, or
-   immediately after an import, will show every order unvalidated; that is not
-   by itself a fault.** The original 61-order fort remains unexplained.
+2. **Work orders were not issuing at all — cause found 2026-12-29.** 61 manager orders, every one
+   `status.validated = false`. The manager had been appointed by script, and DF only knows an officer
+   it finds in `historical_entity.assignments_by_type`, a table it fills when a save is loaded. That
+   is why the same setup worked in one fort (loaded from a save) and not in the next. See AGENTS.md
+   6.1.12. `antfarm_orders audit` (read-only) shows how many orders are validated and whether the
+   manager has the office DF asks for from 20 citizens on. **An audit taken while paused, or right
+   after an import, shows every order unvalidated; that is not a fault.**
 3. **I crashed the fort chasing that.** Writing `status.validated`/`status.active`
    across the order list segfaulted DF silently — no error, no core, nothing in
    the log. Recorded as AGENTS.md 6.1.12: read those bits, never write them. The
