@@ -101,14 +101,19 @@ end
 -- siting                                                           --
 -- ---------------------------------------------------------------- --
 
--- Traffic funnels through the central stairs, so the entrance is the best proxy
--- we have without pathfinding the whole map.
+-- Dreamfort's walls leave one way in, on the south side: this many tiles below the
+-- central stairs is the first row it never builds on.
+local GATE_DY = 14
+local WAGON_LANE = 1    -- a wagon needs three tiles without a trap to reach the depot
+
+-- Where whatever wants in has to pass: the ground before the south gate. Around the
+-- stairs themselves, traps took tiles that Dreamfort's own walls and doors need.
 local function entrance()
     local ok, bp = pcall(reqscript, 'antfarm_blueprint')
     if ok and bp and bp.plan_summary then
         local okp, s = pcall(bp.plan_summary)
         if okp and s and s.anchor and s.levels and s.levels.surface then
-            return {x = s.anchor.x, y = s.anchor.y, z = s.levels.surface}
+            return {x = s.anchor.x, y = s.anchor.y + GATE_DY, z = s.levels.surface, gate = true}
         end
     end
     for _, u in ipairs(df.global.world.units.active) do
@@ -144,7 +149,8 @@ function find_sites(count, spacing)
                 if math.max(math.abs(dx), math.abs(dy)) == r then
                     local x, y = e.x + dx, e.y + dy
                     local key = ('%d:%d'):format(math.floor(x / spacing), math.floor(y / spacing))
-                    if not used[key] and tile_free(x, y, e.z) then
+                    local ours = e.gate and (dy < 0 or math.abs(dx) <= WAGON_LANE)
+                    if not ours and not used[key] and tile_free(x, y, e.z) then
                         used[key] = true
                         table.insert(sites, {x = x, y = y, z = e.z})
                         if #sites >= count then return sites end
@@ -166,25 +172,29 @@ function build_cage_traps()
     if want <= 0 then return {}, ('already have %d cage traps'):format(have) end
     local cages = free_items(df.item_type.CAGE)
     if #cages == 0 then return {}, 'no free cages (build or buy some first)' end
-    want = math.min(want, #cages)
+    -- The trap itself is built from a mechanism; dwarves load a cage into it after.
+    -- Handing it the cage as building material made a trap with nothing to load.
+    local mechanisms = free_items(df.item_type.TRAPPARTS)
+    if #mechanisms == 0 then return {}, 'no free mechanisms yet' end
+    want = math.min(want, #cages, #mechanisms)
 
     local sites = find_sites(want, 2)
     local built = {}
     for i, site in ipairs(sites) do
-        local cage = cages[i]
-        if not cage then break end
+        local mechanism = mechanisms[i]
+        if not mechanism then break end
         local ok, bld = pcall(dfhack.buildings.constructBuilding, {
             type = df.building_type.Trap,
             subtype = df.trap_type.CageTrap,
             pos = xyz2pos(site.x, site.y, site.z),
-            items = {cage},
+            items = {mechanism},
         })
         if ok and bld then
             table.insert(built, ('cage trap at %d,%d,%d'):format(site.x, site.y, site.z))
         end
     end
     if #built > 0 then pcall(dfhack.run_command, 'prioritize', '-a', 'ConstructBuilding') end
-    return built, ('%d free cages, %d sites'):format(#cages, #sites)
+    return built, ('%d free cages, %d free mechanisms, %d sites'):format(#cages, #mechanisms, #sites)
 end
 
 function chain_dogs()
@@ -208,17 +218,9 @@ function chain_dogs()
             items = {rope},
         })
         if ok and bld then
-            -- Assigning the animal is what makes it a sentry rather than
-            -- furniture. The field name is not stable across builds, so try the
-            -- known spellings and report honestly if none took.
+            -- Assigning the animal is what makes it a sentry rather than furniture.
             local dog = dogs[i]
-            local assigned = false
-            if dog then
-                assigned = pcall(function() bld.assigned = dog end)
-                if not assigned then
-                    assigned = pcall(function() bld.assigned_unit_id = dog.id end)
-                end
-            end
+            local assigned = dog and pcall(function() bld.assigned = dog end) or false
             table.insert(built, ('restraint at %d,%d,%d%s')
                 :format(site.x, site.y, site.z,
                         assigned and ' (dog assigned)' or ' (assign a dog by hand)'))
