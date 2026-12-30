@@ -125,5 +125,17 @@ do
     check('a site with an aquifer is refused', env.embark_here() == false)
 end
 
+-- Biomes leak over the edge of a world tile. A site that was fine itself had a corner of
+-- its evil neighbour, and the dead that got up there killed five.
+do
+    local w, env = fresh()
+    w.make_world(30, 30, function(e, x) if x == 15 then e.evilness = 80 end end)
+    local touching = false
+    for _, s in ipairs(env.scan(4, 4)) do
+        if s.x + 4 == 15 or s.x - 1 == 15 then touching = true end
+    end
+    check('a site next door to an evil biome is refused too', not touching)
+end
+
 print(('\n%d passed, %d failed'):format(pass, fail))
 os.exit(fail == 0 and 0 or 1)

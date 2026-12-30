@@ -792,5 +792,16 @@ do
     check('military: and it pressed SELECT only once', count(w.keys_pressed(), 'SELECT') == 1)
 end
 
+-- The liaison's words were logged as "<char: 0x7fff...>".
+do
+    local w = stub.new()
+    local env = stub.load(w, 'game/hack/scripts/antfarm_ui.lua')
+    local function ref(text, i)
+        return {value = text:byte(i + 1) or 0, _displace = function(_, n) return ref(text, i + n) end}
+    end
+    check('a char pointer is read as text', env.c_string(ref('We need more iron.', 0)) == 'We need more iron.')
+    check('a plain string stays one', env.c_string('hello') == 'hello')
+end
+
 print(('\n%d passed, %d failed'):format(pass, fail))
 os.exit(fail == 0 and 0 or 1)

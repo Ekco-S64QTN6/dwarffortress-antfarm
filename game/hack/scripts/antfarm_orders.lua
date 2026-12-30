@@ -171,7 +171,20 @@ end
 function job_requirements(job)
     local wants = {}
     local ok = pcall(function()
-        for _, ji in ipairs(job.job_items) do
+        -- What is already supplied is on the job's own item list, each entry naming
+        -- the requirement it answers. job_item itself has no such count: reading one
+        -- raised, the raise was swallowed, and every audit reported nothing unmet.
+        local supplied = {}
+        for i = 0, #job.items - 1 do
+            local ref = job.items[i]
+            if ref.item then
+                local n = 1
+                pcall(function() n = ref.item:getStackSize() end)
+                supplied[ref.job_item_idx] = (supplied[ref.job_item_idx] or 0) + n
+            end
+        end
+        for index = 0, #job.job_items - 1 do
+            local ji = job.job_items[index]
             local mat
             local okm, mi = pcall(dfhack.matinfo.decode, ji.mat_type, ji.mat_index)
             if okm and mi then mat = mi:toString() end
@@ -179,7 +192,7 @@ function job_requirements(job)
                 item_type = tostring(df.item_type[ji.item_type] or ji.item_type),
                 material = mat or 'any',
                 quantity = ji.quantity or 0,
-                supplied = ji.count or 0,
+                supplied = supplied[index] or 0,
             })
         end
     end)
