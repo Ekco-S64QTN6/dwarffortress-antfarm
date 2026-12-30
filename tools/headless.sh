@@ -124,16 +124,18 @@ cmd) dfh "$@" ;;
 sync) copy_scripts ;;
 restart)
     playing || die "game $n is not running"
-    stamp="$(find "$SIM/data/save" -name 'world.sav' -printf '%T@\n' | sort -n | tail -1)"
+    # DF writes into save/current first and moves it when it is complete.
+    newest() { find "$SIM/data/save" -name world.sav -not -path '*/current/*' -printf '%T@ %h\n' | sort -n | tail -1; }
+    before="$(newest)"
     dfh quicksave >/dev/null
     for _ in $(seq 60); do
-        now="$(find "$SIM/data/save" -name 'world.sav' -printf '%T@\n' | sort -n | tail -1)"
-        [ -n "$now" ] && [ "$now" != "$stamp" ] && break
+        after="$(newest)"
+        [ -n "$after" ] && [ "$after" != "$before" ] && break
         sleep .5
     done
-    [ -n "${now:-}" ] && [ "$now" != "$stamp" ] || die "the game did not save; it plays on"
+    [ -n "$after" ] && [ "$after" != "$before" ] || die "the game did not save; it plays on"
     sleep 2
-    save="$(find "$SIM/data/save" -name 'world.sav' -printf '%T@ %h\n' | sort -n | tail -1 | cut -d' ' -f2-)"
+    save="${after#* }"
     halt; copy_scripts; play "$(basename "$save")" ;;
 stop)
     if [ "$n" = all ]; then
