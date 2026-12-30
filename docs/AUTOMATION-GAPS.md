@@ -23,7 +23,7 @@ not inferred.
 | 3 | Exploratory mining | **RESOLVED** | 3D mineral vein scanner maps ore clusters; cuboid mining executes branch digs. | `antfarm_metals.lua`<br>`dfmcp_helpers.lua` |
 | 4 | Fort dug at surface−1, clashes with lakes | **RESOLVED** | Blueprint hazard scan expanded to full 45×45 box at stride 3; `MIN_FARMING_DEPTH = 3`. | `antfarm_blueprint.lua` |
 | 5 | Military/justice vacant, no noble rooms | **RESOLVED** | Skill-weighted noble appointments, non-lethal Hammerer scoring, max bookkeeper precision. | `antfarm_nobles.lua` |
-| 6 | Locations missing, petitions rejected | **RESOLVED** | Automated dining meeting zone, deity census temples, and guildhall binding. | `antfarm_locations.lua`<br>`antfarm_ui.lua` |
+| 6 | Locations missing, petitions rejected | **PARTLY** | Dining meeting zone, a temple and a library (`/guildhall4`). Dedicated temples, guildhalls and petitions are open. | `antfarm_locations.lua`<br>`antfarm_ui.lua` |
 | 7 | Military squads missing | **RESOLVED** | Automated Militia Commander appointment, squad creation, and `fix/stuck-squad.lua`. | `antfarm_nobles.lua`<br>`fix/stuck-squad.lua` |
 | 8 | Trade depot missing | **RESOLVED** | Standalone surface depot placement, caravan arrival monitoring, and shopping list. | `antfarm_trade.lua` |
 | 9 | Justice system missing | **RESOLVED** | Sheriff appointment, non-lethal Hammerer scoring, and jail chain integration. | `antfarm_nobles.lua`<br>`justice.lua` |
@@ -371,8 +371,8 @@ Staged, so a young fort is not stripped of labour:
    an off-duty month to let needs recover. Set via the squad's `schedule` orders.
 5. **Patrol routes / burrows.** Two separate things, both worth having:
    * A **civilian alert burrow** covering the fort interior, so `gui/civ-alert`-style
-     lockdown pulls civilians inside on a siege — this pairs naturally with the
-     existing `antfarm_lever.lua` lockdown.
+     lockdown pulls civilians inside on a siege. *Built:* `antfarm_lever.lua` sounds the
+     alert, closes the gates, and takes both back when the enemy is gone.
    * **Patrol orders** for the squad along the entrance corridor and surface wall.
      Keep these simple; elaborate patrol routing is a known source of stuck squads.
 6. **Danger response.** The event engine already distinguishes a squad leaving the map
@@ -500,8 +500,8 @@ So: no guard animals, no cage traps, no thief detection.
 * **Cage traps are the highest-value trap type** for an unattended fort — they capture
   rather than kill, which means no combat, no injuries, and a supply of caged enemies.
   Weapon traps need metal the fort does not have; stone-fall traps need only stone.
-* The existing `antfarm_lever.lua` lockdown is the right escalation target once a
-  siege is detected.
+* The `antfarm_lever.lua` lockdown is the escalation once a siege is detected, and it
+  stands down by itself.
 
 ### Proposal — fold into `antfarm_military.lua`, or a sibling `antfarm_defence.lua`
 
@@ -559,26 +559,25 @@ that builds itself and one that thrashes.
 | Food & drink | Partial | Farm plots and stills built; no yield monitoring |
 | Labour allocation | Partial | `autolabor` enabled; no budget or arbitration |
 | Metals & smelting | **Gap** | §1 — no embark survey |
-| Impossible orders | **Gap** | §2 |
+| Impossible orders | Partial | §2 — reaped after they stall; some are still made |
 | Ore prospecting | **Gap** | §3 |
-| Nobles & rooms | Partial | §5 — civil posts filled, rooms unassigned |
+| Nobles & rooms | Partial | §5 — posts filled and registered with DF, offices made; other rooms not |
 | Locations | **Gap** | §6 — and petitions are actively rejected |
 | Military | **Gap** | §7 |
-| Trade | **Gap** | §8 — no depot |
+| Trade | Partial | §8 — depot, broker and selling work; buying is not seen live yet |
 | Justice | **Gap** | §9 |
-| Traps & thieves | **Gap** | §10 |
-| Health & hospital | **Gap** | Chief medical dwarf assigned; no hospital supplies logic |
-| Burial | **Gap** | No coffins in the census; unburied dead are an unhappiness source |
+| Traps & thieves | Partial | §10 — cage traps before the gate and guard dogs; full cages are kept |
+| Health & hospital | Partial | Chief medical dwarf and cloth for bandages; soap, splints and crutches come from Dreamfort's orders |
+| Burial | Built | `antfarm_autoslab.lua`: stone coffins, blank slabs, memorials |
 | Clothing | **Gap** | Dwarves need replacement clothing; rotting clothes cause misery |
 | Caverns | **Gap** | Breaching one unattended can end the fort |
-| Wildlife / sieges | Partial | Events detected, nothing commands a response |
+| Wildlife / sieges | Partial | Gates close and open again; squads are not stationed |
 | Strange moods | **Gap** | §12 — failure costs a dwarf permanently |
 | Children & education | Uncovered | Low stakes |
 | Magma industry | Uncovered | Long-horizon |
 
-Clothing, burial and hospital supplies deserve attention sooner than their profile
-suggests: all three are silent, cumulative unhappiness sources that kill mature forts,
-and all three are cheap to automate. A fort usually dies of a tantrum spiral, not a
+Clothing deserves attention sooner than its profile suggests: it is a silent, cumulative
+unhappiness source, and cheap to automate. A fort usually dies of a tantrum spiral, not a
 siege.
 
 ---

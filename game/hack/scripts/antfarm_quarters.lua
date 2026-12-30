@@ -32,15 +32,7 @@ local PER_ROOM = {
     {job = 'ConstructCabinet', name = 'cabinets'},
 }
 
-local function citizens()
-    local out = {}
-    for _, u in ipairs(df.global.world.units.active) do
-        local ok, is = pcall(dfhack.units.isCitizen, u)
-        local okl, alive = pcall(dfhack.units.isActive, u)
-        if ok and is and (not okl or alive) then table.insert(out, u) end
-    end
-    return out
-end
+local citizens = reqscript('antfarm_common').citizens
 
 local function buildings_of(btype)
     local out = {}

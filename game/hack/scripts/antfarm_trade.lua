@@ -238,7 +238,9 @@ function shopping_list()
     for _, w in ipairs(trade_wants()) do
         if w.kind ~= 'bar' then
             table.insert(list, {what = ('%d more %s(s)'):format(w.limit, w.label),
-                                why = 'tools set how many dwarves can work', priority = 0})
+                                why = w.priority < 0 and 'stores are nearly empty'
+                                    or 'tools set how many dwarves can work',
+                                priority = math.min(w.priority, 0)})
         end
     end
     table.insert(list, {what = 'cloth and thread', why = 'no textile industry yet', priority = 2})
@@ -351,8 +353,37 @@ local function owned_anvils()
     return n
 end
 
+-- Low stores come before everything else on the list: a fort of 38 ran dry beside a
+-- caravan carrying 125 drinks, and asked it for zinc.
+local LOW_PER_HEAD, STOCK_PER_HEAD, UNITS_PER_BARREL = 5, 10, 25
+local FOOD_KINDS = {'MEAT', 'FISH', 'CHEESE', 'PLANT', 'FOOD'}
+
+local CLOTH_TARGET = 5      -- without a bandage the wounded never get up again
+
+local function provisions_wanted()
+    local ok, common = pcall(reqscript, 'antfarm_common')
+    if not ok or not common then return {} end
+    local heads = #common.citizens()
+    local drink, food = common.count_units(df.item_type.DRINK), 0
+    for _, key in ipairs(FOOD_KINDS) do food = food + common.count_units(df.item_type[key]) end
+    local out = {}
+    local function want(have, kinds, label)
+        if have >= heads * LOW_PER_HEAD then return end
+        table.insert(out, {kind = 'provisions', contents = kinds, label = label, priority = -1,
+                           limit = math.ceil((heads * STOCK_PER_HEAD - have) / UNITS_PER_BARREL)})
+    end
+    want(drink, {'DRINK'}, 'barrel of drink')
+    want(food, FOOD_KINDS, 'barrel of food')
+    local cloth = common.count_units(df.item_type.CLOTH)
+    if heads > 0 and cloth < CLOTH_TARGET then
+        table.insert(out, {kind = 'cloth', label = 'cloth for bandages', priority = -0.5,
+                           limit = CLOTH_TARGET - cloth})
+    end
+    return out
+end
+
 function trade_wants()
-    local wants = {}
+    local wants = provisions_wanted()
     local picks = PICK_TARGET - owned_weapons('ITEM_WEAPON_PICK')
     if picks > 0 then
         table.insert(wants, {kind = 'weapon', subtype = 'ITEM_WEAPON_PICK', limit = picks,
@@ -405,8 +436,26 @@ local function want_matches(w, it)
         return ok and id == w.subtype
     elseif w.kind == 'anvil' then
         return it:getType() == df.item_type.ANVIL
+    elseif w.kind == 'cloth' then
+        return it:getType() == df.item_type.CLOTH
+    elseif w.kind == 'provisions' then
+        -- Food and drink are sold by the barrel; the contents come with it.
+        if it:getType() ~= df.item_type.BARREL then return false end
+        local ok, inside = pcall(dfhack.items.getContainedItems, it)
+        if not ok or #inside == 0 then return false end
+        for _, key in ipairs(w.contents) do
+            if inside[1]:getType() == df.item_type[key] then return true end
+        end
     end
     return false
+end
+
+-- What the merchants ask for it: a container is priced with everything in it.
+local function price(it)
+    local v = dfhack.items.getValue(it)
+    local ok, inside = pcall(dfhack.items.getContainedItems, it)
+    for _, c in ipairs(ok and inside or {}) do v = v + dfhack.items.getValue(c) end
+    return v
 end
 
 -- Pay at least this multiple of the goods' value: merchants want a margin,
@@ -439,7 +488,7 @@ function plan_trade(view, wants)
             if w.limit and bought >= w.limit then break end
             local it = view.trader_items[i]
             if not taken[i] and want_matches(w, it) then
-                local v = dfhack.items.getValue(it)
+                local v = price(it)
                 if (cost + v) * TRADE_MARGIN <= budget then
                     taken[i] = true
                     bought = bought + 1
@@ -731,6 +780,6 @@ else
     end
     print('antfarm_trade: shopping list')
     for _, w in ipairs(shopping_list()) do
-        print(('   [%d] %-36s %s'):format(w.priority, w.what, w.why))
+        print(('   [%g] %-36s %s'):format(w.priority, w.what, w.why))
     end
 end

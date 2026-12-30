@@ -372,6 +372,53 @@ do
     check('and it is recorded', warned:find('moved on', 1, true) ~= nil, warned)
 end
 
+-- 60 doors waiting for two masons. The clean-up freed the list node it stood on (the game
+-- crashed), and without that it would have thrown away every door in the fort.
+do
+    local w, env = fresh()
+    anchored(w, env)
+    local levels = env.antfarm_plan.levels
+    env.antfarm_plan.step, env.antfarm_plan.attempts, env.antfarm_plan.last_run = 11, {}, 0
+    local job_type = w.df.job_type.ConstructBuilding
+    env.ensure_entrance = function() return 0 end
+    w.job_list = {}
+    for i = 1, 60 do
+        for _, z in pairs(levels) do
+            table.insert(w.job_list, {id = i, job_type = job_type, flags = {suspend = true}, pos = {x = 60 + i, y = 60, z = z}})
+        end
+    end
+    local all, removed = #w.job_list, 0
+    w.dfhack.job = w.dfhack.job or {}
+    w.dfhack.job.getHolder = function(job) job.site = job.site or {flags = {exists = false}, job = job}; return job.site end
+    w.dfhack.job.removeJob = function() removed = removed + 1 end
+    w.dfhack.buildings.deconstruct = function(site)
+        removed = removed + 1
+        for i, job in ipairs(w.job_list) do if job == site.job then table.remove(w.job_list, i) break end end
+    end
+    local pending
+    w.dfhack.timeout = function(_, _, fn) pending = fn; return 1 end
+    local real_time, clock = os.time, 1000000
+    os.time = function() return clock end
+    env.set_auto(true)
+    local function poll(n)
+        for _ = 1, n do
+            w.advance(10000)
+            clock = clock + 10
+            local fn = pending
+            pending = nil
+            if fn then fn() end
+        end
+    end
+    poll(100)
+    check('a wait for furniture first gets its full time', env.progress().step == 11, env.progress().step)
+    poll(100)
+    os.time = real_time
+    check('then the plan goes on', env.progress().step > 11, env.progress().step)
+    check('and every site stays for the masons', removed == 0 and #w.job_list == all, removed)
+    env.cancel_suspended_builds()
+    check('the operator can still clear them, all in one go', #w.job_list == 0 and removed == all, #w.job_list)
+end
+
 -- The opening must not be paced. A live embark spent four real minutes getting to
 -- /surface2 with five of seven dwarves idle, because every step waited 60 seconds
 -- behind the last whether or not it had anything to wait for.
@@ -548,6 +595,333 @@ do
     env.apply_step(5, true)
     check('a successful basic-order import is not repeated',
           attempts == 2, tostring(attempts))
+end
+
+-- /surface2's stockpiles, laid before the stairs were dug: DF then cancels the digging
+-- every time ("Inappropriate dig square"), and the fort stays in two halves.
+do
+    local function pile(x0, y0, w, h)
+        local ext = {}
+        for i = 0, w * h - 1 do ext[i] = 1 end
+        return {getType = function() return 1 end,
+                room = {x = x0, y = y0, width = w, height = h, extents = ext}}
+    end
+    local function covered_world(building)
+        local w, env = fresh()
+        local M, S = w.df.tiletype_material, w.df.tiletype_shape
+        w.df.building_type = {Stockpile = 1, Civzone = 2, Workshop = 3}
+        for x = 96, 104 do
+            w.set_tile(x, 50, 42, M.SOIL, S.FLOOR)
+            w.set_tile(x, 50, 41, M.SOIL, S.WALL)
+            w.block_at(x, 50, 42).occupancy[x % 16][50 % 16].building = 2
+        end
+        w.dfhack.buildings.findAtTile = function() return building end
+        w.removed = 0
+        w.dfhack.buildings.deconstruct = function() w.removed = w.removed + 1 end
+        return w, env, {step = 7, anchor = {x = 100, y = 50}, levels = {surface = 42, farming = 40, industry = 39}}
+    end
+
+    local stock = pile(96, 48, 9, 4)
+    local w, env, plan = covered_world(stock)
+    check('stairs under a stockpile are designated again', env.ensure_entrance(plan) == 2)
+    check('the stockpile gives up those two tiles',
+          stock.room.extents[(99 - 96) + 2 * 9] == 0 and stock.room.extents[(101 - 96) + 2 * 9] == 0
+          and w.block_at(99, 50, 42).occupancy[99 % 16][50 % 16].building == 0)
+    check('and no others', stock.room.extents[(100 - 96) + 2 * 9] == 1
+          and w.block_at(98, 50, 42).occupancy[98 % 16][50 % 16].building == 2)
+    check('nothing is torn down for it', w.removed == 0)
+
+    w, env, plan = covered_world({getType = function() return 3 end})
+    check('a workshop over both tiles is taken down, not dug under', env.ensure_entrance(plan) == 0 and w.removed == 1)
+
+    -- Every pick below, nobody above who could dig.
+    w, env, plan = covered_world(nil)
+    check('no way out without a stair to dig from', env.dig_out(plan) == 0)
+    local M, S = w.df.tiletype_material, w.df.tiletype_shape
+    w.set_tile(99, 50, 41, M.SOIL, S.STAIR_UP)
+    check('a ramp is cut next to the topmost stair', env.dig_out(plan) == 1
+          and w.block_at(98, 50, 41).designation[98 % 16][50 % 16].dig == w.df.tile_dig_designation.Ramp)
+    check('once', env.dig_out(plan) == 0)
+end
+
+do
+    local w, env = fresh()
+    local plan = {step = 7, anchor = {x = 100, y = 50}, levels = {surface = 42, farming = 41, industry = 39}}
+    local function walk(z, group) w.block_at(99, 50, z).walkable[99 % 16][50 % 16] = group end
+    walk(42, 7)
+    check('a shaft not dug yet is not severed', #env.severed_levels(plan) == 0)
+    walk(41, 7); walk(40, 9); walk(39, 9)
+    local cut = env.severed_levels(plan)
+    check('levels out of reach of the surface are named', #cut == 2 and cut[1] == 40, #cut)
+end
+
+-- The plan has to go back in time together with the map: after a crash DF reloads the
+-- last autosave, and a plan file from the moment of the crash counts steps as done that
+-- this map has never seen.
+do
+    local w, env = fresh()
+    local function founded(world, folder, site)
+        world.df.global.world.cur_savegame = {save_dir = folder}
+        world.df.global.world.world_data = {active_site = {[0] =
+            {id = site, global_min_x = 5, global_min_y = 6, name = 'Site'}}}
+    end
+    founded(w, 'region1', 40)
+    env.antfarm_plan = nil
+    anchored(w, env)
+    env.antfarm_plan.step = 4
+    env.skip_step()
+    check('the plan is stored in the save', w.persistent['antfarm/plan'] ~= nil)
+    local saved = stub.copy(w.persistent)
+    env.skip_step()
+    check('the file is ahead now', w.files[env.PLAN_FILE or 'antfarm_plan.json'].step == 6)
+
+    w.persistent = saved
+    local again = stub.load(w, BP)
+    check('after a reload the save\'s own plan counts', again.plan_summary().step == 5,
+          again.plan_summary() and again.plan_summary().step)
+
+    founded(w, 'region1-copy', 40)
+    again = stub.load(w, BP)
+    check('a copied or renamed save keeps its plan', again.plan_summary() and again.plan_summary().step == 5)
+
+    founded(w, 'region1', 41)
+    again = stub.load(w, BP)
+    check('a second fort in the same world does not inherit it', again.plan_summary() == nil)
+
+    -- The dashboard asks while the save is still loading. That took the fort's name off
+    -- the plan, and the map that came up threw it out as a stranger's, in the save too.
+    founded(w, 'region1', 40)
+    w.persistent = stub.copy(saved)
+    env.antfarm_plan.step = 5
+    w.files['antfarm_plan.json'] = stub.copy(env.antfarm_plan)
+    again = stub.load(w, BP)
+    again.antfarm_plan = nil
+    local loaded, site = w.dfhack.isMapLoaded, w.df.global.world.world_data
+    w.dfhack.isMapLoaded = function() return false end
+    w.df.global.world.world_data = nil
+    again.plan_summary(); again.progress()
+    w.dfhack.isMapLoaded, w.df.global.world.world_data = loaded, site
+    check('a question on the loading screen does no harm', again.plan_summary() and again.plan_summary().step == 5)
+    check('nor in the save', w.persistent['antfarm/plan'].value ~= nil and again.antfarm_plan.anchor ~= nil)
+
+    -- Another fort is loaded in the same session: its own plan is in its own save.
+    again.antfarm_plan = {step = 9, anchor = {x = 1, y = 1}, fort = 'region7/3/1,1/Elsewhere', attempts = {}, warnings = {}}
+    check('changing forts brings up that fort\'s own plan', again.plan_summary() and again.plan_summary().step == 5)
+end
+
+-- ---------------------------------------------------------------- --
+-- What a finished step has lost since.                              --
+-- ---------------------------------------------------------------- --
+local CSV = [[
+"#meta label(surface3) start(central stairs) message(Two lines
+of it.) Cover vents"
+cover_vents/surface_cover_vents
+cover_stairs/surface_cover_stairs
+""
+#meta label(surface7) start(central stairs) build roof
+#<
+roof/surface_roof
+#>2
+cellar/surface_cellar
+place/surface_place
+""
+#build label(surface_cover_vents) start(19; 19)
+,Cw
+#build label(surface_cover_stairs) start(19; 19)
+#<
+,Cw
+#build label(surface_roof) hidden()
+,Cf
+#build label(surface_cellar) hidden()
+,Cf
+#place label(surface_place) hidden()
+,f
+]]
+do
+    local w, env = fresh()
+    local s = env.build_sections(CSV)
+    check('a meta blueprint leads to its building sections', #s['/surface3'] == 2
+          and s['/surface3'][1].label == 'surface_cover_vents' and s['/surface3'][1].dz == 0)
+    check('one that starts a level up is applied a level up',
+          s['/surface7'][1].label == 'surface_roof' and s['/surface7'][1].dz == 1)
+    check('and back down', s['/surface7'][2].dz == -1)
+    check('stockpiles are never laid again', #s['/surface7'] == 2)
+    check('a section on its own counts too', s['/surface_roof'][1].label == 'surface_roof')
+end
+
+do
+    local w, env = fresh()
+    local real_open = io.open
+    env.io = setmetatable({open = function(name, mode)
+        if name:find('dreamfort', 1, true) then
+            return {read = function() return CSV end, close = function() end}
+        end
+        return real_open(name, mode)
+    end}, {__index = io})
+    w.df.building_type = {Stockpile = 1, Civzone = 2, Workshop = 3}
+    local ext = {}
+    for i = 0, 8 do ext[i] = 1 end
+    local pile = {getType = function() return 1 end,
+                  room = {x = 100, y = 50, width = 3, height = 3, extents = ext}}
+    w.dfhack.buildings.findAtTile = function(p) if p.x == 101 or p.x == 102 then return pile end end
+    w.set_tile(101, 50, 42, w.df.tiletype_material.SOIL, w.df.tiletype_shape.FLOOR)
+    local missing, notes, ran = 0, '', {}
+    w.dfhack.run_command_silent = function(cmd)
+        local dry = cmd:find(' -d -v', 1, true)
+        if not dry then ran[#ran + 1] = cmd end
+        local here = cmd:find('surface_cover_stairs', 1, true)
+        return (dry and here and notes or '') .. 'run successfully completed\n  Unsuitable tiles for building: 40\n  Buildings designated: '
+            .. (here and missing or 0) .. '\n', 0
+    end
+    local plan = {step = 9, anchor = {x = 100, y = 50}, levels = {surface = 42}, attempts = {}, warnings = {}}
+    check('a fort with nothing missing is left alone', env.touch_up(plan) == 0 and #ran == 0, #ran)
+    missing = 2
+    check('a wall that is gone is laid again', env.touch_up(plan) == 2 and #ran == 1
+          and ran[1]:find('/surface_cover_stairs', 1, true) ~= nil, ran[1])
+    check('steps still to come are not', not table.concat(ran):find('surface_roof', 1, true))
+    env.touch_up(plan); env.touch_up(plan); env.touch_up(plan)
+    check('what never stays up is given up', #ran == 3, #ran)
+    missing = 0
+    env.touch_up(plan)
+    missing = 1
+    env.touch_up(plan)
+    check('a later loss starts afresh', #ran == 4, #ran)
+
+    plan.touched, missing = nil, 0
+    notes = 'tile not usable: (101, 50, 42)\nno room for Wall at (101, 50, 42)\n'
+        .. 'tile not usable: (102, 50, 42)\nno room for Floor at (102, 50, 42)\n'
+    env.touch_up(plan)
+    check('a stockpile makes room for a wall', ext[1] == 0 and #ran == 5)
+    check('but stays on a floor', ext[2] == 1)
+end
+
+-- Quickfort's count of tiles it could NOT use was taken for work done, so a step that
+-- built nothing passed as built.
+do
+    local w, env = fresh()
+    anchored(w, env)
+    env.antfarm_plan.step, env.antfarm_plan.attempts = 1, {}
+    w.command_output = setmetatable({}, {__index = function()
+        return 'run successfully completed\n  Buildings designated: 0\n  Unsuitable tiles for building: 91\n' end})
+    env.apply_step(1, false)
+    check('a step with only unusable tiles is not done', env.antfarm_plan.step == 1, env.antfarm_plan.step)
+end
+
+-- Anchoring again elsewhere kept the old spot's bookkeeping: orders counted as placed.
+do
+    local w, env = fresh()
+    anchored(w, env)
+    env.antfarm_plan.orders_applied = {['5'] = true}
+    env.antfarm_plan.touched = {surface_walls = 3}
+    env.antfarm_plan.anchor = nil
+    env.autostart(0)
+    check('a new anchor starts the plan afresh', env.antfarm_plan.anchor ~= nil
+          and not (env.antfarm_plan.orders_applied or {})['5'] and env.antfarm_plan.touched == nil)
+end
+
+-- A boulder in a sealed pocket, promised to a floor by DF: never suspended, never built.
+do
+    local w, env = fresh()
+    w.df.job_type.ConstructBuilding = 5
+    for x = 1, 9 do w.block_at(x, 1, 10).walkable[x][1] = (x < 8) and 4 or 6 end
+    w.add_citizen(1, 1, 1, 10)
+    local gone = {}
+    w.dfhack.buildings = {deconstruct = function(b) gone[#gone + 1] = b.name end}
+    local function planned(name, x, on_ground, kind)
+        return {name = name, jobs = stub.vector{{job_type = kind or 5, items = stub.vector{
+            {item = {pos = {x = x, y = 1, z = 10}, flags = {on_ground = on_ground}}}}}}}
+    end
+    local far = planned('floor', 9, true)
+    w.df.global.world.buildings = {all = {planned('wall', 3, true), far, planned('door', 9, false),
+        planned('workshop', 9, true, 6), {name = 'done', jobs = stub.vector{}}}}
+    check('a building whose stone nobody can fetch is dropped', env.drop_unreachable() == 1 and gone[1] == 'floor', gone[1])
+    check('and that stone is not chosen again', far.jobs[0].items[0].item.flags.forbid == true)
+    check('one being carried, or a workshop at work, is left alone', #gone == 1, #gone)
+end
+
+-- 53 of 72 dwarves idle and 38 without a bed, behind one unfinished wall.
+do
+    local w, env = fresh()
+    anchored(w, env)
+    local plan = env.antfarm_plan
+    for _, z in pairs(plan.levels) do
+        if type(z) == 'number' then for x = 90, 104 do w.block_at(x, 96, z) end end
+    end
+    local pending = {surface = true}
+    env.count_pending_builds = function(zs)
+        for _, z in ipairs(zs) do if z == plan.levels.surface and pending.surface then return 1 end end
+        return 0
+    end
+    env.count_pending_digs = function(_, scope) return pending[scope[1] .. '.dig'] and 3 or 0 end
+    plan.step = 13                      -- /surface5, held by a wall on the surface
+    check('another level is furnished meanwhile', env.step_ahead(plan) == 16, env.step_ahead(plan))
+    pending['suites.dig'] = true
+    check('one that is dug', env.step_ahead(plan) == 17, env.step_ahead(plan))
+    w.command_output = setmetatable({}, {__index = function()
+        return 'run successfully completed\n  Buildings designated: 80\n' end})
+    check('it is applied without moving the plan', env.apply_step(17, false, true) and plan.step == 13, plan.step)
+    check('and not twice; the services were next', env.step_ahead(plan) == 18, env.step_ahead(plan))
+    check('naming a temple needs no idle hands, but its rooms first', env.step_ahead(plan, true) == nil)
+    plan.ahead['19'] = true
+    check('and then goes first', env.step_ahead(plan, true) == 23, env.step_ahead(plan, true))
+    plan.ahead['19'] = nil
+    plan.step = 16
+    pending['suites.dig'] = nil
+    env.apply_step(16, false)
+    check('the plan later steps over what is done', plan.step == 18, plan.step)
+    pending.surface = true
+    plan.step, plan.ahead = 13, {}
+    env.count_pending_digs = function() return 3 end
+    check('with nothing else ready it waits', env.step_ahead(plan) == nil or env.step_ahead(plan) > 17, env.step_ahead(plan))
+end
+
+-- Under a brook DF dropped the tiles that joined two halves of the farming level.
+do
+    local w, env = fresh()
+    local M, S, D = w.df.tiletype_material, w.df.tiletype_shape, w.df.tile_dig_designation
+    for x = 55, 145 do for y = 45, 60 do for z = 39, 42 do
+        w.set_tile(x, y, z, M.SOIL, z == 42 and S.FLOOR or S.WALL)
+    end end end
+    local function dig(x, y) return w.block_at(x, y, 40).designation[x % 16][y % 16] end
+    local ran = 0
+    w.dfhack.run_command_silent = function(cmd)
+        ran = ran + 1
+        for x = 98, 102 do dig(x, 50).dig = D.Default end
+        return 'run successfully completed\n  Tiles designated for digging: 5\n', 0
+    end
+    local plan = {anchor = {x = 100, y = 50}, levels = {surface = 42, farming = 40}, step = 7, attempts = {}, warnings = {}}
+    dig(98, 50).dig = D.Default
+    w.set_tile(99, 50, 41, M.RIVER, S.FLOOR, {flow = 7})         -- overhead: damp, not wet
+    w.set_tile(103, 50, 40, M.POOL, S.FLOOR, {flow = 7})         -- beside the last tile
+    check('tiles DF dropped are to be dug again', env.redesignate(plan, {'farming'}) == 3, env.redesignate(plan, {'farming'}))
+    check('also under a river bed', dig(99, 50).dig == D.Default)
+    check('but not where water would come in', dig(102, 50).dig == D.No)
+    check('with nothing missing nothing changes', env.redesignate(plan, {'farming'}) == 0)
+    plan.redug.farming = 1000
+    dig(100, 50).dig = D.No
+    check('a level given up stays given up', env.redesignate(plan, {'farming'}) == 0)
+end
+
+-- Eight hauling routes, ten minecarts, and nobody to put one on the other.
+do
+    local w, env = fresh()
+    local function route(stops, carts) return {stops = stub.vector(stops), vehicle_ids = stub.vector(carts)} end
+    local routes = {route({{}}, {}), route({{}}, {}), route({}, {})}
+    w.df.global.ui.hauling = {routes = routes}
+    w.df.global.world.vehicles = {all = {{route_id = 4}}}
+    local ran = 0
+    w.dfhack.run_command_silent = function(cmd)
+        if cmd:find('^assign%-minecarts all') then
+            ran = ran + 1
+            for _, r in ipairs(routes) do if #r.stops > 0 and #r.vehicle_ids == 0 then r.vehicle_ids:push(1); break end end
+        end
+        return '', 0
+    end
+    check('without a free minecart nothing is tried', env.assign_minecarts() == 0 and ran == 0)
+    w.df.global.world.vehicles.all[2] = {route_id = -1}
+    check('a free minecart goes to a route that has none', env.assign_minecarts() == 1 and ran == 1)
+    env.assign_minecarts()
+    check('and when all have one, or no stop yet, nothing happens', env.assign_minecarts() == 0 and ran == 2)
 end
 
 print(('\n%d passed, %d failed'):format(pass, fail))

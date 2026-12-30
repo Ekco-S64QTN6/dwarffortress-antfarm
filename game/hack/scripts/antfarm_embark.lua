@@ -206,6 +206,16 @@ function scan(width, height)
                 temp = temp / n
                 drain = drain / n
 
+                -- A tile near an edge takes its biome from the world tile next door. A
+                -- site at evil 41 had one corner of a neighbour at 80, and the dead
+                -- that got up there killed five.
+                for nx = math.max(0, x - 1), math.min(W - 1, x + width) do
+                    for ny = math.max(0, y - 1), math.min(H - 1, y + height) do
+                        local e = at(nx, ny).evilness
+                        if e > MAX_EVILNESS and e > evil then evil = e end
+                    end
+                end
+
                 if spread > MAX_ELEV_SPREAD then
                     rejected.slope = rejected.slope + 1
                 elseif evil > MAX_EVILNESS then

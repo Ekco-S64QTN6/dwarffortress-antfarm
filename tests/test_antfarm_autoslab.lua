@@ -169,6 +169,102 @@ do
           string.format("count=%d, topic=%s", #unplaced_list, tostring(unplaced_list[1] and unplaced_list[1].topic)))
 end
 
+-- ---------------------------------------------------------------- --
+-- Where a finished memorial goes. The search used names that do not --
+-- exist in 0.47 and never found a tile, so ghosts stayed for good.  --
+-- ---------------------------------------------------------------- --
+do
+    local w, env = fresh()
+    local M, S = w.df.tiletype_material, w.df.tiletype_shape
+    w.df.building_type = {Slab = 1}
+    w.scripts = {antfarm_blueprint = {plan_summary = function()
+        return {anchor = {x = 50, y = 50}, levels = {services = 20, surface = 30}}
+    end}}
+    local built = {}
+    w.dfhack.buildings.constructBuilding = function(o) table.insert(built, o); return {} end
+    for _, topic in ipairs({7, 8}) do
+        w.df.global.world.items.other.SLAB:push{engraving_type = w.df.slab_engraving_type.Memorial,
+                                                topic = topic, flags = {}}
+    end
+    check('no floor, no memorial', env.place_memorial_slabs() == 0)
+    for x = 44, 56 do for y = 44, 56 do
+        w.set_tile(x, y, 20, M.STONE, S.FLOOR)
+        w.block_at(x, y, 20).walkable[x % 16][y % 16] = 3
+    end end
+    check('memorials are placed', env.place_memorial_slabs() == 2, #built)
+    check('each on a tile of its own', built[1].pos.x ~= built[2].pos.x or built[1].pos.y ~= built[2].pos.y)
+    check('off the central stairs', math.max(math.abs(built[1].pos.x - 50), math.abs(built[1].pos.y - 50)) >= 3)
+end
+
+do
+    local w, env = fresh()
+    w.df.global.world.units.all:push{id = 1, name = 'Urist', hist_figure_id = 5, flags3 = {ghostly = true}}
+    env.auto_engrave()
+    local orders = w.df.global.world.manager_orders
+    orders:erase(1)                     -- the slab itself was never made
+    env.auto_engrave()
+    check('an engraving still waiting gets its slab ordered again', #orders == 2
+          and orders[1].job_type == w.df.job_type.ConstructSlab, #orders)
+end
+
+-- ---------------------------------------------------------------- --
+-- The dead: Dreamfort has coffins a year or more after the first    --
+-- grave is needed.                                                  --
+-- ---------------------------------------------------------------- --
+do
+    local w, env = fresh()
+    local M, S = w.df.tiletype_material, w.df.tiletype_shape
+    w.df.building_type = {Slab = 1, Coffin = 2}
+    w.df.item_type.COFFIN = 9
+    w.df.global.ui.civ_id = 77
+    w.dfhack.units.isDwarf = function(u) return u.dwarf ~= false end
+    w.units[1] = {id = 1, civ_id = 77}
+    w.units[2] = {id = 2, civ_id = 77}
+    w.units[3] = {id = 3, civ_id = 12}
+    w.units[4] = {id = 4, civ_id = 77, dwarf = false}
+    local function corpse(id, buried) return {unit_id = id, flags = {in_building = buried or false}} end
+    local other = w.df.global.world.items.other
+    other.ANY_CORPSE = stub.vector{corpse(1), corpse(1), corpse(2), corpse(3), corpse(4), {flags = {}}}
+    other.COFFIN = stub.vector{}
+    w.df.global.world.buildings = {all = {}}
+    w.scripts = {antfarm_blueprint = {plan_summary = function()
+        return {anchor = {x = 50, y = 50}, levels = {surface = 30}}
+    end}}
+    for x = 44, 56 do for y = 44, 56 do
+        w.set_tile(x, y, 30, M.SOIL, S.FLOOR)
+        w.block_at(x, y, 30).walkable[x % 16][y % 16] = 3
+    end end
+    local built = {}
+    w.dfhack.buildings.constructBuilding = function(o)
+        local b = {getType = function() return o.type end, contained_items = stub.vector{}, burial_mode = {}}
+        table.insert(built, o); table.insert(w.df.global.world.buildings.all, b)
+        return b
+    end
+    w.dfhack.run_command = function(...) table.insert(w.commands, table.concat({...}, ' ')); return 0 end
+    local placed, ordered = env.ensure_burials()
+    check('a coffin is ordered for each of the fort\'s own dead, once', placed == 0 and ordered == 2, ordered)
+    check('through the manager', w.commands[1]:find('ConstructCoffin', 1, true) ~= nil, w.commands[1])
+    check('of stone: an order for no material is never handed out',
+          w.commands[1]:find('"material":"INORGANIC"', 1, true) ~= nil, w.commands[1])
+    other.COFFIN:push{flags = {}}
+    placed, ordered = env.ensure_burials()
+    check('a finished one is placed', placed == 1 and #built == 1 and ordered == 1, placed .. '/' .. ordered)
+    env.ensure_burials()
+    check('and opened for burial', w.df.global.world.buildings.all[1].burial_mode.allow_burial == true)
+    other.ANY_CORPSE = stub.vector{corpse(1, true), corpse(3)}
+    placed, ordered = env.ensure_burials()
+    check('nobody left to bury, nothing to do', placed + ordered == 0)
+end
+
+do
+    local w, env = fresh()
+    local orders = w.df.global.world.manager_orders
+    orders:push{job_type = w.df.job_type.ConstructSlab, mat_type = -1, amount_left = 1, frequency = 0}
+    env.ensure_blank_slabs(3)
+    check('slabs are ordered in stone', #orders == 2 and orders[1].mat_type == 0, #orders)
+    check('and an older order gets its material', orders[0].mat_type == 0)
+end
+
 print(string.format('\nResults: %d passed, %d failed', pass, fail))
 if fail > 0 then os.exit(1) end
 

@@ -61,6 +61,7 @@ function Vector:insert(pos, v)
     local items = rawget(self, '_items')
     if pos == '#' then table.insert(items, v) else table.insert(items, pos + 1, v) end
 end
+function Vector:erase(pos) table.remove(rawget(self, '_items'), pos + 1) end
 function Vector:push(v) table.insert(rawget(self, '_items'), v) end
 local function vector(t)
     return setmetatable({_items = t or {}}, Vector)
@@ -140,9 +141,10 @@ function M.new()
                          STAIR_DOWN = 6, STAIR_UPDOWN = 7, BOULDER = 8,
                          PEBBLES = 9, SHRUB = 10, SAPLING = 11}
     df.tiletype_material = {SOIL = 1, STONE = 2, MINERAL = 3, LAVA_STONE = 4,
-                            MAGMA = 5, POOL = 6, RIVER = 7, BROOK = 8, AIR = 9}
+                            MAGMA = 5, POOL = 6, RIVER = 7, BROOK = 8, AIR = 9,
+                            GRASS_LIGHT = 10, GRASS_DARK = 11, GRASS_DRY = 12}
     df.tile_dig_designation = {No = 0, Default = 1, UpDownStair = 2, UpStair = 3,
-                               DownStair = 4, Channel = 5}
+                               DownStair = 4, Channel = 5, Ramp = 6}
     df.job_type = {
         ConstructBuilding = 1, DestroyBuilding = 2, Dig = 3,
         EngraveSlab = 4, ConstructSlab = 5,
@@ -177,17 +179,19 @@ function M.new()
 
     local function block_key(bx, by, bz) return bx .. ',' .. by .. ',' .. bz end
     local function make_block(bx, by, bz)
-        local des, tts, walk = {}, {}, {}
+        local des, tts, walk, occ = {}, {}, {}, {}
         for x = 0, 15 do
-            des[x], tts[x], walk[x] = {}, {}, {}
+            des[x], tts[x], walk[x], occ[x] = {}, {}, {}, {}
             for y = 0, 15 do
+                occ[x][y] = {building = 0}
                 walk[x][y] = 0
                 des[x][y] = {dig = 0, water_table = false, flow_size = 0}
                 tts[x][y] = tt_of(df.tiletype_material.STONE, df.tiletype_shape.WALL)
             end
         end
         return {map_pos = {x = bx * 16, y = by * 16, z = bz},
-                designation = des, tiletype = tts, walkable = walk, flags = {designated = false}}
+                designation = des, tiletype = tts, walkable = walk, occupancy = occ,
+                flags = {designated = false}}
     end
     -- Create (or fetch) the block covering a tile.
     function w.block_at(x, y, z)
@@ -318,6 +322,18 @@ function M.new()
             return (u and u.flags3 and u.flags3.ghostly) and true or false
         end,
         getVisibleName = function(u) return u and (u.name_obj or {name = u.name}) or nil end,
+        isHidden = function(u) return u.hidden == true end,
+        isTame = function(u) return u.tame == true end,
+        isOwnCiv = function(u) return u.own_civ == true end,
+        isInvader = function(u) return u.invader == true end,
+        isGreatDanger = function(u) return u.beast == true end,
+        isUndead = function(u) return u.undead == true end,
+    }
+    -- Kept inside the save by the real game: a test that "reloads" keeps w.persistent.
+    w.persistent = {}
+    dfhack.persistent = {
+        get = function(key) return w.persistent[key] end,
+        save = function(entry) w.persistent[entry.key] = {key = entry.key, value = entry.value} end,
     }
     dfhack.TranslateName = function(n)
         if type(n) == 'table' then return n.name or 'Dwarf Name' end
@@ -449,6 +465,13 @@ function M.new()
 end
 
 -- Load an antfarm script in module mode against this fake world.
+function M.copy(v)
+    if type(v) ~= 'table' then return v end
+    local out = {}
+    for k, x in pairs(v) do out[k] = M.copy(x) end
+    return out
+end
+
 function M.load(world, path)
     local env = {}
     env.df = world.df
@@ -465,6 +488,15 @@ function M.load(world, path)
                 encode_file = function(data, path)
                     world.files = world.files or {}
                     world.files[path] = data
+                end,
+                -- A string that decodes to a copy, which is all callers rely on.
+                encode = function(data)
+                    world.encoded = world.encoded or {}
+                    table.insert(world.encoded, M.copy(data))
+                    return 'json#' .. #world.encoded
+                end,
+                decode = function(text)
+                    return M.copy(world.encoded[tonumber(text:match('^json#(%d+)$'))])
                 end,
             }
         end
@@ -487,7 +519,25 @@ function M.load(world, path)
         end
         error('unstubbed require: ' .. name)
     end
-    env.reqscript = function(name) return world.scripts and world.scripts[name] end
+    -- A test names the modules it wants to fake. antfarm_common is the exception: it is
+    -- the definition of a citizen and a usable item, so the real one is always there.
+    env.reqscript = function(name)
+        if world.scripts and world.scripts[name] then return world.scripts[name] end
+        if name == 'antfarm_common' then
+            world.common = world.common or M.load(world, 'game/hack/scripts/antfarm_common.lua')
+            return world.common
+        end
+        return nil
+    end
+    -- DFHack's ipairs walks a DF vector from 0, not from 1.
+    env.ipairs = function(t)
+        if getmetatable(t) ~= Vector then return ipairs(t) end
+        local i = -1
+        return function()
+            i = i + 1
+            if i < #t then return i, t[i] end
+        end
+    end
     env.xyz2pos = function(x, y, z) return {x = x, y = y, z = z} end
     env.print = function(...)
         local parts = {}

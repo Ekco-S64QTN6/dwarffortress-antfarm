@@ -60,32 +60,16 @@ local BUILDABLE = {
     [df.tiletype_shape.SAPLING] = true,
 }
 
-local function citizens()
-    local out = {}
-    for _, u in ipairs(df.global.world.units.active) do
-        local ok, is = pcall(dfhack.units.isCitizen, u)
-        if ok and is then table.insert(out, u) end
-    end
-    return out
-end
-
--- Units, not items: drink comes in stacks, so counting items read 156 drinks as 13
--- and raised a false shortage.
-local function count_items(item_type)
-    local n = 0
-    for _, it in ipairs(df.global.world.items.all) do
-        if it:getType() == item_type then
-            n = n + (it.getStackSize and it:getStackSize() or 1)
-        end
-    end
-    return n
-end
+local common = reqscript('antfarm_common')
+local citizens, count_items = common.citizens, common.count_units
 
 local function count_tool(subtype_id)
     local n = 0
     for _, it in ipairs(df.global.world.items.all) do
         local t = it:getType()
-        if t == df.item_type.WEAPON or t == df.item_type.TOOL then
+        -- A pick nobody may touch digs nothing: caravan stock and forbidden finds do
+        -- not count.
+        if (t == df.item_type.WEAPON or t == df.item_type.TOOL) and common.usable(it) then
             local ok, def = pcall(function() return it.subtype end)
             if ok and def and def.id == subtype_id then n = n + 1 end
         end
@@ -98,7 +82,7 @@ local function anchor()
     if ok and bp and bp.plan_summary then
         local okp, s = pcall(bp.plan_summary)
         if okp and s and s.anchor and s.levels and s.levels.surface then
-            return s.anchor.x, s.anchor.y, s.levels.surface
+            return s.anchor.x, s.anchor.y, s.levels.surface, true
         end
     end
     for _, u in ipairs(citizens()) do return u.pos.x, u.pos.y, u.pos.z end
@@ -259,11 +243,11 @@ function building_material_on_hand()
     return false
 end
 
--- While the guided build is still laying out the surface, stay off it. /surface2
--- places the still, kitchen and stockpiles within a minute or so of embarking, and
--- a workshop dropped here first landed on the two surface stair tiles: the entrance
--- was never dug, which left miners and picks below and food and drink above, and a
--- dwarf starved in sight of the stockpile. Public: trade waits on this for its depot.
+-- The guided build is still laying out the surface: /surface2 places its first
+-- workshops and the trade depot. Public: trade waits on this for its depot.
+--
+-- The still is not among them. Dreamfort builds that on the farming level, months
+-- later, or never where digging stalls, so a thirsty fort does not wait for it.
 function opening_in_progress()
     local ok, bp = pcall(reqscript, 'antfarm_blueprint')
     if not ok or not bp or not bp.plan_summary then return false end
@@ -284,15 +268,28 @@ end
 -- Place one 3x3 building (workshop or furnace) on the nearest clear surface
 -- ground around the fort's anchor, spiralling outwards. Public: antfarm_mood
 -- uses it when a moody dwarf needs a workshop the fort has not got.
+--
+-- Outside Dreamfort's surface plan while there is one. A workshop on a tile the plan
+-- wants later costs it a wall, a gate or the stairs themselves.
+local PLAN_REACH, SEARCH_REACH = 18, 36
+
+local function in_surface_plan(x0, y0, w, h)
+    local ax, ay, _, planned = anchor()
+    if not planned then return false end
+    return x0 + w - 1 >= ax - PLAN_REACH and x0 <= ax + PLAN_REACH
+        and y0 + h - 1 >= ay - PLAN_REACH and y0 <= ay + PLAN_REACH
+end
+
 function place_building(btype, kind)
     local ax, ay, z = anchor()
     if not ax then return false, 'no anchor and no citizens' end
-    for r = 2, 18 do
+    for r = 2, SEARCH_REACH do
         for dx = -r, r do
             for dy = -r, r do
                 if math.max(math.abs(dx), math.abs(dy)) == r then
                     local x0, y0 = ax + dx, ay + dy
-                    if clear_of_stairs(x0, y0, 3, 3) and clear_3x3(x0, y0, z) then
+                    if clear_of_stairs(x0, y0, 3, 3) and not in_surface_plan(x0, y0, 3, 3)
+                            and clear_3x3(x0, y0, z) then
                         local ok, b = pcall(dfhack.buildings.constructBuilding, {
                             type = btype,
                             subtype = kind,
@@ -307,17 +304,25 @@ function place_building(btype, kind)
             end
         end
     end
-    return false, 'no clear 3x3 ground within 18 tiles of the anchor'
+    return false, ('no clear 3x3 ground within %d tiles of the anchor'):format(SEARCH_REACH)
+end
+
+-- Drink per head below which the fort stops waiting for the plan to provide.
+local THIRSTY_PER_CITIZEN = 6
+
+function thirsty()
+    return count_items(df.item_type.DRINK) < #citizens() * THIRSTY_PER_CITIZEN
 end
 
 function ensure_workshops()
     local ax = anchor()
     if not ax then return {}, 'no anchor and no citizens' end
-    if opening_in_progress() then return {}, 'the guided build is placing these' end
+    local opening = opening_in_progress()
+    if opening and not thirsty() then return {}, 'the guided build comes first' end
     if not building_material_on_hand() then return {}, 'nothing to build with yet' end
     local placed = {}
     for _, want in ipairs(WANTED_SHOPS) do
-        if not have_shop(want.subtype)
+        if (not opening or want.name == 'Still') and not have_shop(want.subtype)
                 and place_building(df.building_type.Workshop, want.subtype) then
             table.insert(placed, want.name)
         end
@@ -364,6 +369,144 @@ function ensure_brew_orders()
     return true
 end
 
+-- The library's brewing orders wait for fifteen plants and brew two stacks a day. That
+-- is right for a fort with a cellar and useless for one with none, which holds a dozen
+-- plants and never starts. When thirsty, brew what there is. Returns the size of the
+-- batch asked for.
+local BREW_BATCH = 8
+
+-- What the still accepts is written on the material itself: a DRINK_MAT product. Some
+-- plants (dimple cups, hemp) have none, and fruit is a different reaction.
+local function brewable_stacks(kind)
+    local n = 0
+    local items = df.global.world.items.other[kind]
+    for i = 0, #items - 1 do
+        if common.usable(items[i]) and not items[i].flags.in_job then
+            local mat = dfhack.matinfo.decode(items[i])
+            local products = mat and mat.material.reaction_product.id or {}
+            for k = 0, #products - 1 do
+                if products[k].value == 'DRINK_MAT' then n = n + 1; break end
+            end
+        end
+    end
+    return n
+end
+
+local BREWS = {{kind = 'PLANT', reaction = 'BREW_DRINK_FROM_PLANT'},
+               {kind = 'PLANT_GROWTH', reaction = 'BREW_DRINK_FROM_PLANT_GROWTH'}}
+
+function brew_now()
+    if not thirsty() or not still_finished() then return 0 end
+    local total = 0
+    for _, b in ipairs(BREWS) do
+        local batch = math.min(brewable_stacks(b.kind), BREW_BATCH)
+        if batch > 0 then
+            total = total + common.order_once('CustomReaction', batch, b.reaction)
+        end
+    end
+    return total
+end
+
+-- ---------------------------------------------------------------- --
+-- bandages                                                         --
+-- ---------------------------------------------------------------- --
+
+-- A wounded dwarf stays in bed until somebody dresses the wound, and without cloth
+-- nobody ever does: 16 of a fort's 42 lay there for a year beside 15 spools of thread.
+-- The standing orders weave from five spools of one kind up, so weave what there is.
+
+local THREADS = {{flag = 'THREAD_PLANT', category = 'plant'},
+                 {flag = 'SILK', category = 'silk'}, {flag = 'YARN', category = 'yarn'}}
+local CLOTH_BATCH = 8
+local FULL_SPOOL = 15000    -- a suture takes a little; what is left cannot be woven
+
+local function undressed()
+    local n = 0
+    for _, u in ipairs(citizens()) do
+        local ok, waiting = pcall(function() return u.health.flags.rq_dressing end)
+        if ok and waiting then n = n + 1 end
+    end
+    return n
+end
+
+-- Returns how many jobs were ordered for want of a bandage.
+function bandages_now()
+    if undressed() == 0 or count_items(df.item_type.CLOTH) > 0 then return 0 end
+    local spools, stalks, total = {}, 0, 0
+    local threads, plants = df.global.world.items.other.THREAD, df.global.world.items.other.PLANT
+    for i = 0, #threads - 1 do
+        local mat = common.usable(threads[i], true) and not threads[i].flags.spider_web
+            and dfhack.matinfo.decode(threads[i])
+        for _, t in ipairs(mat and THREADS or {}) do
+            if mat.material.flags[t.flag] and threads[i].dimension >= FULL_SPOOL then
+                spools[t.category] = (spools[t.category] or 0) + 1
+            end
+        end
+    end
+    for i = 0, #plants - 1 do
+        local mat = common.usable(plants[i], true) and dfhack.matinfo.decode(plants[i])
+        if mat and mat.plant and mat.plant.flags.THREAD then stalks = stalks + 1 end
+    end
+    for _, t in ipairs(THREADS) do
+        local n = math.min(spools[t.category] or 0, CLOTH_BATCH)
+        if n > 0 then total = total + common.order_once('WeaveCloth', n, nil, t.category) end
+    end
+    if stalks > 0 then
+        total = total + common.order_once('ProcessPlants', math.min(stalks, CLOTH_BATCH))
+    end
+    return total
+end
+
+-- ---------------------------------------------------------------- --
+-- farms where there is no soil to dig into                         --
+-- ---------------------------------------------------------------- --
+
+-- Plots on the farming level need soil, or mud on rock, and nothing here floods a
+-- level. On such a site plant above ground instead, outside the walls: gathered plants
+-- leave seeds, and autofarm decides what to sow. Returns how many plots were placed.
+local OUTDOOR_PLOTS, PLOT_SIZE = 6, 3
+
+function ensure_outdoor_farms()
+    local ax, ay, z = anchor()
+    local okb, bp = pcall(reqscript, 'antfarm_blueprint')
+    local plan = okb and bp and bp.plan_summary and bp.plan_summary()
+    if not ax or not plan or plan.levels.farming_mode ~= 'irrigate' or plan.step < 5 then return 0 end
+    local have = 0
+    for _, b in ipairs(df.global.world.buildings.all) do
+        if b:getType() == df.building_type.FarmPlot and b.z == z then have = have + 1 end
+    end
+    local T, S = df.tiletype_material, df.tiletype_shape
+    local fertile = {[T.SOIL] = true, [T.GRASS_LIGHT] = true, [T.GRASS_DARK] = true,
+                     [T.GRASS_DRY] = true}
+    local function plot_fits(x0, y0)
+        if in_surface_plan(x0, y0, PLOT_SIZE, PLOT_SIZE) or not clear_3x3(x0, y0, z) then return false end
+        for x = x0, x0 + PLOT_SIZE - 1 do
+            for y = y0, y0 + PLOT_SIZE - 1 do
+                local tt = df.tiletype.attrs[dfhack.maps.getTileBlock(x, y, z).tiletype[x % 16][y % 16]]
+                if not fertile[tt.material] or tt.shape ~= S.FLOOR then return false end
+            end
+        end
+        return true
+    end
+    local placed = 0
+    for r = PLAN_REACH + 1, SEARCH_REACH do
+        for dx = -r, r do
+            for dy = -r, r do
+                if have + placed >= OUTDOOR_PLOTS then return placed end
+                if math.max(math.abs(dx), math.abs(dy)) == r and plot_fits(ax + dx, ay + dy) then
+                    local ok, b = pcall(dfhack.buildings.constructBuilding, {
+                        type = df.building_type.FarmPlot, abstract = false,
+                        pos = xyz2pos(ax + dx, ay + dy, z),
+                        width = PLOT_SIZE, height = PLOT_SIZE,
+                    })
+                    if ok and b then placed = placed + 1 end
+                end
+            end
+        end
+    end
+    return placed
+end
+
 -- ---------------------------------------------------------------- --
 -- labour                                                           --
 -- ---------------------------------------------------------------- --
@@ -394,9 +537,60 @@ local function set_autolabor(labor, minimum, maximum)
     return false, tostring(result)
 end
 
+-- Walls and floors need the construction labour, and autolabor hands that to one or two
+-- dwarves however many are waiting: 200 walls with their stone beside them stood for a
+-- year while thirty dwarves had nothing to do. One builder for every ten, up to a
+-- quarter of the fort.
+local WALLS_PER_BUILDER = 10
+
+local function builders_wanted(pop)
+    local waiting = 0
+    for _, b in ipairs(df.global.world.buildings.all) do
+        if b:getType() == df.building_type.Construction and #b.jobs > 0
+                and not b.jobs[0].flags.suspend then
+            waiting = waiting + 1
+        end
+    end
+    return math.max(1, math.min(math.ceil(waiting / WALLS_PER_BUILDER), math.floor(pop / 4)))
+end
+
+-- autolabor keeps one dwarf per trade and adds more only while hands are idle. In a busy
+-- fort of 64 the one weaver was putting up the roof while 19 wounded waited for cloth, and
+-- both masons lay in the hospital. A workshop with work waiting gets a dwarf of its own,
+-- up to an eighth of the fort: 500 tables, doors and coffins had one mason for four shops.
+local TRADES = {{'MASON', 'Masons'}, {'CARPENTER', 'Carpenters'}, {'WEAVER', 'Loom'},
+                {'BREWER', 'Still'}, {'COOK', 'Kitchen'}}
+local HEADS_PER_TRADESMAN = 20
+
+local function busy_shops()
+    local n = {}
+    for _, b in ipairs(df.global.world.buildings.all) do
+        if b:getType() == df.building_type.Workshop and #b.jobs > 0 then
+            n[b.type] = (n[b.type] or 0) + 1
+        end
+    end
+    return n
+end
+
 function tune_labour()
     local notes = {}
     local pop = #citizens()
+    local tradesmen = math.max(1, math.ceil(pop / HEADS_PER_TRADESMAN))
+    local shops = busy_shops()
+    for _, t in ipairs(TRADES) do
+        local trade, busy = t[1], shops[df.workshop_type[t[2]]] or 0
+        local n = math.max(tradesmen, math.min(busy, pop // 8))
+        local ok, reason = set_autolabor(trade, n)
+        table.insert(notes, ok and ('%s minimum %d'):format(trade, n)
+                     or ('%s autolabor failed: %s'):format(trade, reason))
+    end
+    local builders = builders_wanted(pop)
+    local builders_ok, builders_error = set_autolabor('BUILD_CONSTRUCTION', builders)
+    if builders_ok then
+        table.insert(notes, ('BUILD_CONSTRUCTION minimum %d'):format(builders))
+    else
+        table.insert(notes, 'BUILD_CONSTRUCTION autolabor failed: ' .. builders_error)
+    end
     for _, t in ipairs(TOOL_LABOURS) do
         local n = count_tool(t.tool)
         local cap = math.max(t.floor, n)
@@ -439,6 +633,89 @@ local function note(text)
     end
 end
 
+-- After Dreamfort has cleared its building site nobody marks another tree. Two forts ran out
+-- of logs in their first summer with a forest at the door: no beds, no barrels, no buckets.
+-- DFHack's autochop reads its switch only when a map is loaded, so it cannot help a new fort.
+-- Trees over the fort stay: felling one above the farms leaves a hole in the ceiling.
+local FORT_REACH, TREE_REACH = 22, 70
+local LOGS_PER_TREE, TREES_AT_ONCE = 6, 12
+local LOGS_BASE = 40        -- and one more per head
+
+function fell_trees()
+    if opening_in_progress() or common.threats().any or count_tool('ITEM_WEAPON_AXE_BATTLE') == 0 then return 0 end
+    local ax, ay = anchor()
+    local people = citizens()
+    if not ax or #people == 0 then return 0 end
+    local home = {}
+    for _, u in ipairs(people) do
+        local g = common.walk_group(u.pos.x, u.pos.y, u.pos.z)
+        if g ~= 0 then home[g] = true end
+    end
+    -- Only logs somebody can fetch: forty lay on the bottom of a pond and counted as stock.
+    local logs, wood = 0, df.global.world.items.other.WOOD
+    for i = 0, (wood and #wood or 0) - 1 do
+        if common.usable(wood[i], true) then
+            local x, y, z = dfhack.items.getPosition(wood[i])
+            if x and home[common.walk_group(x, y, z)] then logs = logs + 1 end
+        end
+    end
+    local want = LOGS_BASE + #people
+    if logs >= want then return 0 end
+    local marked, trees = 0, {}
+    for _, plant in ipairs(df.global.world.plants.all) do
+        local far = math.max(math.abs(plant.pos.x - ax), math.abs(plant.pos.y - ay))
+        if plant.tree_info and far <= TREE_REACH then
+            if dfhack.designations.canUnmarkPlant(plant) then marked = marked + 1
+            elseif far > FORT_REACH and dfhack.designations.canMarkPlant(plant) then
+                table.insert(trees, {far = far, plant = plant})
+            end
+        end
+    end
+    table.sort(trees, function(a, b) return a.far < b.far end)
+    local n, need = 0, math.min(TREES_AT_ONCE, math.ceil((want - logs) / LOGS_PER_TREE)) - marked
+    for _, t in ipairs(trees) do
+        if n >= need then break end
+        local p, reachable = t.plant.pos, false
+        for dx = -1, 1 do
+            for dy = -1, 1 do
+                if home[common.walk_group(p.x + dx, p.y + dy, p.z)] then reachable = true end
+            end
+        end
+        if reachable and dfhack.designations.markPlant(t.plant) then n = n + 1 end
+    end
+    return n
+end
+
+-- Dreamfort orders a few hundred doors, tables, coffins and statues, and has two to four
+-- mason's workshops for them; a pond where one belongs leaves two. While stone work piles
+-- up and hands are idle, another one goes up on free ground.
+local STONEWORK = {'ConstructDoor', 'ConstructTable', 'ConstructThrone', 'ConstructChest',
+                   'ConstructCabinet', 'ConstructStatue', 'ConstructWeaponRack',
+                   'ConstructArmorStand', 'ConstructCoffin', 'ConstructBlocks'}
+local PIECES_PER_SHOP, IDLE_ENOUGH, HEADS_PER_SHOP = 40, 0.2, 10
+
+function another_mason()
+    if opening_in_progress() or not building_material_on_hand() then return false end
+    local stonework, pieces, shops = {}, 0, 0
+    for _, name in ipairs(STONEWORK) do stonework[df.job_type[name] or name] = true end
+    for _, o in ipairs(df.global.world.manager_orders) do
+        if stonework[o.job_type] and not o.material_category.wood
+                and o.frequency == df.manager_order.T_frequency.OneTime then
+            pieces = pieces + o.amount_left
+        end
+    end
+    for _, b in ipairs(df.global.world.buildings.all) do
+        if b:getType() == df.building_type.Workshop and b.type == df.workshop_type.Masons then
+            shops = shops + 1
+        end
+    end
+    if pieces <= shops * PIECES_PER_SHOP or shops >= #citizens() // HEADS_PER_SHOP
+            or common.idle_share() < IDLE_ENOUGH then
+        return false
+    end
+    return place_building(df.building_type.Workshop, df.workshop_type.Masons) == true
+end
+
 function tick()
     if not dfhack.isMapLoaded() then return end
     local now = (dfhack.getTickCount() or 0) / 1000
@@ -455,6 +732,14 @@ function tick()
         for _, p in ipairs(placed) do note('placed a ' .. p) end
     end
 
+    local ok_trees, trees = pcall(fell_trees)
+    if not ok_trees then note('woodcutting failed: ' .. tostring(trees))
+    elseif trees > 0 then note(('short of logs: marked %d tree(s)'):format(trees)) end
+
+    local ok_mason, mason = pcall(another_mason)
+    if not ok_mason then note('mason\'s workshop failed: ' .. tostring(mason))
+    elseif mason then note('placed a mason\'s workshop: stone work piles up and hands are idle') end
+
     local had_brew = antfarm_sustenance_state.brew_ok
     local ok_brew, brewing, why = pcall(ensure_brew_orders)
     if not ok_brew then
@@ -465,6 +750,18 @@ function tick()
         note('brewing orders in place (' .. BREW_LIBRARY .. ')')
     end
     antfarm_sustenance_state.brew_ok = ok_brew and brewing == true
+
+    local ok_now, batch = pcall(brew_now)
+    if not ok_now then note('emergency brewing failed: ' .. tostring(batch))
+    elseif batch > 0 then note(('low on drink: brewing %d stack(s) now'):format(batch)) end
+
+    local ok_cloth, woven = pcall(bandages_now)
+    if not ok_cloth then note('bandages failed: ' .. tostring(woven))
+    elseif woven > 0 then note(('wounded waiting for bandages: %d job(s) for cloth'):format(woven)) end
+
+    local ok_farm, plots = pcall(ensure_outdoor_farms)
+    if not ok_farm then note('outdoor farms failed: ' .. tostring(plots))
+    elseif plots > 0 then note(('no soil below: placed %d farm plot(s) outside'):format(plots)) end
 
     local ok, msg = pcall(ensure_gather_zone, false)
     if ok and msg == true then note('sited a gathering zone') end
@@ -494,6 +791,7 @@ function report()
         if have_shop(w.subtype) then table.insert(shops, w.name) end
     end
     return {
+        undressed = undressed(), cloth = count_items(df.item_type.CLOTH),
         citizens = pop,
         drink = drink,
         plants = count_items(df.item_type.PLANT),
@@ -525,8 +823,13 @@ elseif verb == 'workshops' then
     else print('antfarm_sustenance: placed ' .. table.concat(placed, ', ')) end
 elseif verb == 'brew' then
     local ok, why = ensure_brew_orders()
+    local batch = brew_now()
+    if batch > 0 then print(('antfarm_sustenance: low on drink, brewing %d stack(s) now'):format(batch)) end
     if ok then print('antfarm_sustenance: brewing orders in place (' .. BREW_LIBRARY .. ')')
     else print('antfarm_sustenance: brewing orders not imported -- ' .. tostring(why)) end
+elseif verb == 'cloth' then
+    print(('antfarm_sustenance: %d dwarf(s) wait for a bandage, %d cloth; ordered %d job(s)')
+        :format(undressed(), count_items(df.item_type.CLOTH), bandages_now()))
 elseif verb == 'labour' or verb == 'labor' then
     for _, n in ipairs(tune_labour()) do print('antfarm_sustenance: ' .. n) end
 elseif verb == 'all' then
@@ -537,6 +840,12 @@ elseif verb == 'all' then
     local brewing, why = ensure_brew_orders()
     print('antfarm_sustenance: brewing orders ' ..
         (brewing and 'in place' or ('not imported -- ' .. tostring(why))))
+    local batch = brew_now()
+    if batch > 0 then print(('antfarm_sustenance: low on drink, brewing %d stack(s) now'):format(batch)) end
+    local woven = bandages_now()
+    if woven > 0 then print(('antfarm_sustenance: %d job(s) for bandages'):format(woven)) end
+    local plots = ensure_outdoor_farms()
+    if plots > 0 then print(('antfarm_sustenance: placed %d farm plot(s) outside'):format(plots)) end
     for _, n in ipairs(tune_labour()) do print('antfarm_sustenance: ' .. n) end
 else
     local r = report()

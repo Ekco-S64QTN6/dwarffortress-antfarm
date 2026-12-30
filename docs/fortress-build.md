@@ -97,7 +97,7 @@ imports the `basic`, `furnace`, `smelting` and `rockstock` orders libraries.
 | `antfarm_blueprint survey` | report geology and the levels it would pick |
 | `antfarm_blueprint here` | anchor at the cursor and survey |
 | `antfarm_blueprint status` | progress, chosen levels, and the current gate |
-| `antfarm_blueprint list` | the whole 22-step plan |
+| `antfarm_blueprint list` | the whole 24-step plan |
 | `antfarm_blueprint next [--force]` | apply the next step (`--force` ignores the gate) |
 | `antfarm_blueprint auto on\|off` | apply steps automatically |
 | `antfarm_blueprint orders` | queue manager orders for the upcoming step |

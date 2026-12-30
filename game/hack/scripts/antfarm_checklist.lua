@@ -33,23 +33,9 @@ local function rep(name)
     return ok and r or nil
 end
 
-local function citizens()
-    local n = 0
-    for _, u in ipairs(df.global.world.units.active) do
-        local ok, is = pcall(dfhack.units.isCitizen, u)
-        if ok and is then n = n + 1 end
-    end
-    return n
-end
-
-local function count_items(t)
-    -- Units, not items: drink and food come in stacks.
-    local n = 0
-    for _, it in ipairs(df.global.world.items.all) do
-        if it:getType() == t then n = n + (it.getStackSize and it:getStackSize() or 1) end
-    end
-    return n
-end
+local common = reqscript('antfarm_common')
+local function citizens() return #common.citizens() end
+local count_items = common.count_units
 
 local function count_buildings(btype, kind)
     local n = 0
@@ -128,6 +114,22 @@ local CHECKS = {
                + count_items(df.item_type.FISH) + count_items(df.item_type.PLANT)
                + count_items(df.item_type.CHEESE)
     return food >= pop * 2, ('%d edible item(s) for %d citizens'):format(food, pop)
+ end},
+
+{group = 'survival', critical = true, name = 'everyone can reach the stores',
+ fix = 'antfarm_rescue rejoin', check = function()
+    local r = rep('antfarm_rescue')
+    if not r then return nil, 'rescue module unavailable' end
+    return r.cut_off == 0 and r.severed == 0,
+        ('%d citizen(s) cut off, %d level(s) out of reach'):format(r.cut_off, r.severed)
+ end},
+
+{group = 'survival', critical = false, name = 'the wounded can be treated',
+ fix = 'antfarm_sustenance cloth', check = function()
+    local r = rep('antfarm_sustenance')
+    if not r then return nil, 'sustenance module unavailable' end
+    return r.undressed == 0 or r.cloth > 0,
+        ('%d waiting for a bandage, %d cloth'):format(r.undressed, r.cloth)
  end},
 
 {group = 'survival', critical = true, name = 'a bed for everyone',
@@ -241,12 +243,12 @@ local CHECKS = {
  end},
 
 {group = 'health', critical = false, name = 'burial capacity',
- fix = 'burial / antfarm_autoslab check', check = function()
+ fix = 'antfarm_autoslab check', check = function()
     local coffins = count_buildings(df.building_type.Coffin)
     local r = rep('antfarm_autoslab')
-    local ghosts = r and r.ghost_count or 0
-    return coffins > 0 or ghosts == 0,
-        ('%d coffin(s), %d ghost(s)'):format(coffins, ghosts)
+    local ghosts, unburied = r and r.ghost_count or 0, r and r.unburied or 0
+    return ghosts == 0 and unburied == 0,
+        ('%d coffin(s), %d unburied, %d ghost(s)'):format(coffins, unburied, ghosts)
  end},
 
 {group = 'health', critical = false, name = 'water source',
@@ -276,12 +278,11 @@ local CHECKS = {
  end},
 
 {group = 'hazards', critical = false, name = 'lockdown lever',
- fix = 'name a lever with "gate" or "drawbridge"', check = function()
-    local m = mod('antfarm_lever')
-    if not m or not m.find_defence_levers then return nil, 'lever module unavailable' end
-    local ok, levers = pcall(m.find_defence_levers)
-    if not ok then return nil, 'could not scan levers' end
-    return #levers > 0, ('%d defence lever(s)'):format(#levers)
+ fix = 'name a lever like its bridge ("... gate"), then antfarm_lever link', check = function()
+    local r = rep('antfarm_lever')
+    if not r then return nil, 'lever module unavailable' end
+    return r.linked > 0, ('%d defence lever(s), %d connected, %d gate(s) shut')
+        :format(r.levers, r.linked, r.closed)
  end},
 
 {group = 'hazards', critical = false, name = 'metals the fort can actually use',

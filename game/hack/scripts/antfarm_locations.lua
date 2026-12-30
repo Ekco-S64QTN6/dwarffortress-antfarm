@@ -45,6 +45,30 @@ local function is_meeting(zone)
     return ok and v and true or false
 end
 
+-- Dreamfort's guildhall level is eight rooms, each a meeting area so that it can become
+-- a temple, a library or a guildhall: DF offers `l: Assign location` for nothing else.
+-- They were retired along with the wagon's, and no fort ever had a temple.
+function is_hall(zone)
+    if (zone.location_id or -1) >= 0 then return true end
+    local ok, sum = pcall(function() return reqscript('antfarm_blueprint').plan_summary() end)
+    local z = ok and sum and sum.levels and sum.levels.guildhall
+    return z ~= nil and zone.z == z
+end
+
+-- Give those rooms their meeting flag back. Returns how many had lost it.
+local HALL_SIDE = 7
+function open_halls()
+    local n = 0
+    for _, zone in ipairs(civzones()) do
+        if not is_meeting(zone) and zone.zone_flags.active and is_hall(zone)
+                and zone.x2 - zone.x1 + 1 >= HALL_SIDE and zone.y2 - zone.y1 + 1 >= HALL_SIDE then
+            zone.zone_flags.meeting_area = true
+            n = n + 1
+        end
+    end
+    return n
+end
+
 function meeting_areas()
     local out = {}
     for _, z in ipairs(civzones()) do
@@ -284,12 +308,12 @@ function ensure_meeting_hall()
         made = bld
     end
 
-    -- Retire every meeting area that is not the dining room. The zone itself is
+    -- Retire every meeting area that is not the dining room or a guildhall room. The zone itself is
     -- left in place (it is usually also a pasture, and deleting it would unpen
     -- the fort's animals) -- only the meeting_area flag is cleared.
     local retired = 0
     for _, z in ipairs(meeting_areas()) do
-        if z.z ~= area.z then
+        if z.z ~= area.z and not is_hall(z) then
             local ok = pcall(function() z.zone_flags.meeting_area = false end)
             if ok then retired = retired + 1 end
         end
@@ -376,6 +400,63 @@ function find_pasture_site()
     end
     best.grass = best_grass
     return best
+end
+
+-- Dreamfort lays out a pasture and nest boxes, and leaves the animals to the player.
+-- Grazers starved on the workshop floor, and with the sheep went the wool for bandages.
+-- `autonestbox` was on and did nothing either: it copies the note on an animal that is
+-- already in some pasture, and until one is there it can assign none.
+local function assigned(u)
+    for _, ref in ipairs(u.general_refs) do
+        if ref:getType() == df.general_ref_type.BUILDING_CIVZONE_ASSIGNED then return true end
+    end
+    return false
+end
+
+local function livestock(u)
+    return u.civ_id == df.global.ui.civ_id and dfhack.units.isActive(u) and not dfhack.units.isDead(u)
+        and dfhack.units.isTame(u) and not dfhack.units.isCitizen(u)
+        and not (u.flags1.merchant or u.flags1.forest or u.flags1.caged or u.flags1.chained)
+        and not u.flags2.slaughter and not assigned(u)
+end
+
+local function put_in(u, zone)
+    u.general_refs:insert('#', {new = df.general_ref_building_civzone_assignedst, building_id = zone.id})
+    zone.assigned_units:insert('#', u.id)
+end
+
+function fill_pastures()
+    local meadow, area, nests = nil, 24, {}
+    for _, z in ipairs(civzones()) do
+        if z.zone_flags.pen_pasture and z.zone_flags.active then
+            local a = (z.x2 - z.x1 + 1) * (z.y2 - z.y1 + 1)
+            if a > area then meadow, area = z, a end
+            if a == 1 then nests[z.x1 .. ',' .. z.y1 .. ',' .. z.z] = z end
+        end
+    end
+    local n, layer, any = 0, nil, false
+    for _, u in ipairs(df.global.world.units.active) do
+        if livestock(u) then
+            if dfhack.units.isGrazer(u) then
+                if meadow then put_in(u, meadow); n = n + 1 end
+            elseif dfhack.units.isEggLayer(u) and dfhack.units.isFemale(u) then
+                layer = layer or u
+            end
+        elseif assigned(u) then
+            any = true
+        end
+    end
+    -- No grazer to show autonestbox how: the first hen goes to her box by hand.
+    if n == 0 and not any and layer then
+        for _, box in ipairs(df.global.world.buildings.other.NEST_BOX) do
+            local zone = nests[box.x1 .. ',' .. box.y1 .. ',' .. box.z]
+            if zone and #zone.assigned_units == 0 and box:getBuildStage() == box:getMaxBuildStage() then
+                put_in(layer, zone)
+                return 1
+            end
+        end
+    end
+    return n
 end
 
 function existing_pastures()
@@ -498,7 +579,7 @@ function tick()
     local area = dining_area()
     if area then
         for _, z in ipairs(meeting_areas()) do
-            if z.z ~= area.z then surface_meeting = true end
+            if z.z ~= area.z and not is_hall(z) then surface_meeting = true end
         end
         if surface_meeting then
             local ok, msg = ensure_meeting_hall()
@@ -510,6 +591,11 @@ function tick()
     local call_ok, created, why = pcall(ensure_pasture)
     if call_ok and created then
         table.insert(antfarm_locations_state.notes, 1, tostring(why))
+    end
+    local okf, n = pcall(fill_pastures)
+    if not okf then dfhack.printerr('antfarm_locations: filling the pastures failed: ' .. tostring(n))
+    elseif n > 0 then
+        table.insert(antfarm_locations_state.notes, 1, ('put %d animal(s) out to pasture'):format(n))
     end
     while #antfarm_locations_state.notes > 8 do
         table.remove(antfarm_locations_state.notes)

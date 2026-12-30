@@ -108,7 +108,21 @@ local function get_existing_orders()
     return engrave_orders, craft_slab_orders
 end
 
+-- An order that names no material is accepted, approved, marked active, and never given
+-- to anybody: slabs and coffins ordered that way were not made in three years.
+local STONE = 0     -- INORGANIC
+
+local function name_the_stone()
+    for _, o in ipairs(df.global.world.manager_orders) do
+        if o.mat_type == -1 and (o.job_type == df.job_type.ConstructSlab
+                or o.job_type == df.job_type.ConstructCoffin) then
+            o.mat_type = STONE
+        end
+    end
+end
+
 function ensure_blank_slabs(needed)
+    name_the_stone()
     local _, blank_count = get_slab_data()
     local _, craft_orders = get_existing_orders()
     local deficit = (needed or 1) - (blank_count + craft_orders)
@@ -120,7 +134,7 @@ function ensure_blank_slabs(needed)
     order.job_type = df.job_type.ConstructSlab
     order.item_type = df.item_type.SLAB
     order.item_subtype = -1
-    order.mat_type = -1
+    order.mat_type = STONE
     order.mat_index = -1
     order.amount_left = deficit
     order.amount_total = deficit
@@ -153,9 +167,11 @@ function auto_engrave()
         end
     end
 
-    if #queued > 0 then
-        ensure_blank_slabs(#queued)
-    end
+    -- For every engraving still waiting, not only the new ones: a slab can be lost or
+    -- used for another ghost, and an engraving order without one waits for good.
+    local waiting = 0
+    for _ in pairs(engrave_orders) do waiting = waiting + 1 end
+    if waiting > 0 then ensure_blank_slabs(waiting) end
 
     return queued
 end
@@ -186,34 +202,39 @@ function get_unplaced_slabs()
     return unplaced
 end
 
-local function find_slab_tile()
-    if not df.global.world or not df.global.world.map then return nil end
-    local cx, cy, z = nil, nil, nil
-    local bp_ok, bp = pcall(reqscript, 'antfarm_blueprint')
-    if bp_ok and bp and bp.plan and bp.plan.anchor then
-        cx, cy = bp.plan.anchor.x, bp.plan.anchor.y
-        if bp.plan.levels and bp.plan.levels.suites then
-            z = bp.plan.levels.suites
-        elseif bp.plan.levels and bp.plan.levels.surface then
-            z = bp.plan.levels.surface
-        end
+-- Where a memorial can stand: open floor inside the fort, off the stairs, nothing on
+-- it and nothing planned for it. The deeper halls first, the surface last.
+local function find_slab_tile(taken)
+    local ok, bp = pcall(reqscript, 'antfarm_blueprint')
+    local plan = ok and type(bp) == 'table' and bp.plan_summary and bp.plan_summary() or nil
+    local cx, cy, levels
+    if plan and plan.anchor and plan.levels then
+        cx, cy = plan.anchor.x, plan.anchor.y
+        levels = {plan.levels.suites, plan.levels.services, plan.levels.industry,
+                  plan.levels.farming, plan.levels.surface}
+    elseif df.global.cursor and df.global.cursor.x >= 0 then
+        cx, cy, levels = df.global.cursor.x, df.global.cursor.y, {df.global.cursor.z}
     end
-    if not z and df.global.cursor and df.global.cursor.x ~= -1 then
-        cx, cy, z = df.global.cursor.x, df.global.cursor.y, df.global.cursor.z
-    end
-    if not z or not cx or not cy then return nil end
+    if not cx then return nil end
 
-    for r = 1, 25 do
-        for dx = -r, r do
-            for dy = -r, r do
-                local pos = {x = cx + dx, y = cy + dy, z = z}
-                local tt_ok, tt = pcall(dfhack.maps.getTileType, pos)
-                if tt_ok and tt and df.tiletype.attrs[tt] and df.tiletype.attrs[tt].shape == df.tiletype_shape.Floor then
-                    local occ_ok, occ = pcall(dfhack.maps.getTileOccupancy, pos)
-                    if occ_ok and occ and not occ.building and not occ.unit then
-                        local bld_ok, bld = pcall(dfhack.buildings.findAtTile, pos)
-                        if bld_ok and not bld then
-                            return pos
+    for _, z in pairs(levels) do
+        for r = 3, 25 do
+            for dx = -r, r do
+                for dy = -r, r do
+                    local x, y = cx + dx, cy + dy
+                    local block = math.max(math.abs(dx), math.abs(dy)) == r
+                        and dfhack.maps.getTileBlock(x, y, z)
+                    if block and not taken[x .. ',' .. y .. ',' .. z] then
+                        local shape = df.tiletype.attrs[block.tiletype[x % 16][y % 16]].shape
+                        local des = block.designation[x % 16][y % 16]
+                        -- walkable is DF's own path group: 0 is a tile nobody can reach.
+                        if shape == df.tiletype_shape.FLOOR
+                                and des.dig == df.tile_dig_designation.No
+                                and des.flow_size == 0 and not des.hidden
+                                and block.walkable[x % 16][y % 16] > 0
+                                and not dfhack.buildings.findAtTile(xyz2pos(x, y, z)) then
+                            taken[x .. ',' .. y .. ',' .. z] = true
+                            return xyz2pos(x, y, z)
                         end
                     end
                 end
@@ -228,8 +249,9 @@ function place_memorial_slabs()
     if #unplaced == 0 then return 0 end
 
     local placed_count = 0
+    local taken = {}
     for _, slab in ipairs(unplaced) do
-        local pos = find_slab_tile()
+        local pos = find_slab_tile(taken)
         if not pos then break end
 
         local ok, bld = pcall(dfhack.buildings.constructBuilding, {
@@ -237,16 +259,96 @@ function place_memorial_slabs()
             pos = pos,
             items = {slab}
         })
-        if ok and bld then
-            placed_count = placed_count + 1
-            if slab.flags then slab.flags.in_job = true end
-        end
+        -- constructBuilding claims the slab for its job; the flag is DF's to set.
+        if ok and bld then placed_count = placed_count + 1 end
     end
 
     if placed_count > 0 then
         pcall(dfhack.run_command, 'prioritize', '-a', 'ConstructBuilding')
     end
     return placed_count
+end
+
+-- ---------------------------------------------------------------- --
+-- coffins                                                          --
+-- ---------------------------------------------------------------- --
+
+-- Dreamfort's coffins are the last thing in its last hall, a year or more away. Whoever
+-- dies before that lies where they fell, frightens the living and comes back as a ghost.
+-- So: one coffin for each of the fort's own dead who has none.
+
+local function own_dead()
+    local seen, n = {}, 0
+    local corpses = df.global.world.items.other.ANY_CORPSE
+    for i = 0, (corpses and #corpses or 0) - 1 do
+        local it = corpses[i]
+        local ok, id = pcall(function() return it.unit_id end)
+        local u = ok and not it.flags.in_building and not seen[id] and df.unit.find(id)
+        if u and u.civ_id == df.global.ui.civ_id and dfhack.units.isDwarf(u) then
+            seen[id] = true
+            n = n + 1
+        end
+    end
+    return n
+end
+
+-- Coffins standing or being built with nobody in them, and loose ones ready to place.
+local function coffins()
+    local empty, loose = 0, {}
+    for _, b in ipairs(df.global.world.buildings.all) do
+        if b:getType() == df.building_type.Coffin then
+            local taken = b.owner ~= nil
+            for i = 0, #b.contained_items - 1 do
+                if b.contained_items[i].use_mode == 0 then taken = true end
+            end
+            if not taken then
+                empty = empty + 1
+                b.burial_mode.allow_burial = true
+                b.burial_mode.no_pets = true
+            end
+        end
+    end
+    local items = df.global.world.items.other.COFFIN
+    local common = reqscript('antfarm_common')
+    for i = 0, (items and #items or 0) - 1 do
+        if common.usable(items[i], true) then table.insert(loose, items[i]) end
+    end
+    return empty, loose
+end
+
+-- Returns how many coffins were placed and how many are on order.
+function ensure_burials()
+    local dead = own_dead()
+    if dead == 0 then return 0, 0 end
+    local empty, loose = coffins()
+    local short, placed, taken = dead - empty, 0, {}
+    for _, item in ipairs(loose) do
+        if short <= 0 then break end
+        local pos = find_slab_tile(taken)
+        if not pos then break end
+        local ok, bld = pcall(dfhack.buildings.constructBuilding, {
+            type = df.building_type.Coffin, pos = pos, items = {item}})
+        if ok and bld then placed, short = placed + 1, short - 1 end
+    end
+    if short <= 0 then return placed, 0 end
+    return placed, reqscript('antfarm_common').order_once('ConstructCoffin', short, nil, nil, 'INORGANIC')
+end
+
+-- ---------------------------------------------------------------- --
+-- tick                                                             --
+-- ---------------------------------------------------------------- --
+
+antfarm_autoslab_state = antfarm_autoslab_state or {last_run = 0}
+local RUN_INTERVAL_SEC = 300
+
+function tick()
+    if not dfhack.isMapLoaded() then return end
+    local now = (dfhack.getTickCount() or 0) / 1000
+    if now - antfarm_autoslab_state.last_run < RUN_INTERVAL_SEC then return end
+    antfarm_autoslab_state.last_run = now
+    auto_engrave()
+    place_memorial_slabs()
+    ensure_burials()
 end
 
 function report()
@@ -267,7 +369,8 @@ function report()
         blank_slabs = blank_count,
         unplaced_memorials = #unplaced,
         pending_engrave_orders = pending,
-        pending_craft_orders = craft_orders
+        pending_craft_orders = craft_orders,
+        unburied = own_dead()
     }
 end
 
@@ -285,6 +388,11 @@ if verb == 'status' or verb == 'report' then
 elseif verb == 'check' or verb == 'engrave' then
     local queued = auto_engrave()
     local placed = place_memorial_slabs()
+    local coffins_placed, coffins_ordered = ensure_burials()
+    if coffins_placed + coffins_ordered > 0 then
+        print(('antfarm_autoslab: %d coffin(s) placed, %d on order')
+            :format(coffins_placed, coffins_ordered))
+    end
     if #queued == 0 and placed == 0 then
         print('antfarm_autoslab: no unhandled ghosts or unplaced slabs found')
     else

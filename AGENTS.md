@@ -121,8 +121,7 @@ Put scratch scripts in the session scratchpad, not the project.
 
 ## 4. Verification Procedures
 
-There is no way to run Dwarf Fortress headlessly, so verify everything that can
-be verified outside it. One command does the lot:
+Two kinds of check, and a change to the bot needs both. The first needs no game:
 
 ```bash
 ./tests/run_all.sh
@@ -179,9 +178,11 @@ The Antfarm system provides a real-time file-based IPC bridge between DFHack (in
 | `game/hack/scripts/antfarm_ui.lua` | Modal watchdog: dismisses popups and blocking viewscreens, classifies and clears pauses, answers petitions. Driven by the server's poll. |
 | `game/hack/scripts/antfarm_overlay.lua` | `overlay` widget showing mode + current lock inside `dwarfmode`. |
 | `game/hack/scripts/antfarm_blueprint.lua` | Surveys geology and drives the Dreamfort build checklist. |
-| `game/hack/scripts/antfarm_lever.lua` | Queues high-priority pulls on levers named for defence. |
-| `game/hack/scripts/antfarm_autoslab.lua` | Automatic ghostly unit detection, slab construction, and memorial engraving. |
-| `game/hack/scripts/antfarm_nobles.lua` | Automated noble appointment scoring, high bookkeeper precision, and justice. |
+| `game/hack/scripts/antfarm_common.lua` | What several modules count: citizens, goods that can be used, enemies, idle hands, one-time orders. |
+| `game/hack/scripts/antfarm_lever.lua` | Links the gates' levers, closes them on an army or a great beast, and opens them again. |
+| `game/hack/scripts/antfarm_rescue.lua` | Rejoins a fort whose stairs broke, claims abandoned goods, ends fights between citizens that never stop. |
+| `game/hack/scripts/antfarm_autoslab.lua` | Coffins for the dead, blank slabs, memorials for ghosts. |
+| `game/hack/scripts/antfarm_nobles.lua` | Appoints nobles and registers them with DF, gives manager and bookkeeper an office, high bookkeeper precision, and justice. |
 | `game/hack/scripts/antfarm_locations.lua` | Automated tavern, library, hospital, and deity temple zone creation. |
 | `game/hack/scripts/antfarm_orders.lua` | Cancellation reaper, impossible order pruning, and workflow enforcement. |
 | `game/hack/scripts/antfarm_metals.lua` | 3D mineral vein survey, metallurgy profile, and branch mining. |
@@ -293,11 +294,13 @@ Future agents working on this codebase MUST review these documented pitfalls bef
     enabled, or simply that the daily validation tick has not come round yet), and
     all of those are fixable from the game side.
 
-    The hypothesis that prompted this -- "the manager has no office, so nothing
-    validates" -- was also most likely **wrong**: an earlier fort in the same setup
-    completed `Brew drink from plant` and `Make rock Pot` from manager orders with
-    no office defined. Diagnose before writing to DF's internals, and prefer
-    doing nothing to doing something irreversible.
+    **Why nothing was validated:** DF finds its officers through
+    `historical_entity.assignments_by_type[responsibility]`, and fills that table
+    only when it loads a save. A manager appointed by script is on the nobles
+    screen, but no order is ever validated until the fort is saved and loaded.
+    `antfarm_nobles.register` enters every appointment there (62 of 93 orders
+    validated before, 93 of 93 three days after). From 20 citizens on, the manager
+    also needs an office of his own; below that he does not.
 
 13. **There is no `TanAHide` job type in 0.47.** `df.job_type.TanAHide` is `nil`:
     tanning is the raw-defined reaction `TAN_A_HIDE`, so a manager order is
@@ -406,7 +409,11 @@ for each z at the anchor and check it against where citizens actually are
 
 ### 6.5. Verifying Against a Live Fort
 
-DF cannot be driven headlessly, but it *can* be driven non-interactively:
+`tools/headless.sh` plays forts in copies of the game, invisibly (Xvfb), silently and at
+300-1200 frames a second: `new N`, `load N SAVEDIR`, `watch N`, `cmd N ...`, `restart N`,
+`stop N`. Use it for anything that needs months of play, or that could lose a fort.
+
+The visible game can be driven without a keyboard too:
 
 ```bash
 cd game

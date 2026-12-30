@@ -313,6 +313,19 @@ local function handler_for(scr)
     return nil
 end
 
+-- `formatted_text[i].text` is a bare char*, which DFHack hands over as a reference to
+-- its first character: tostring() of that logs an address, not what the liaison said.
+function c_string(ref)
+    if type(ref) == 'string' then return ref end
+    local out = {}
+    for i = 0, 255 do
+        local ok, c = pcall(function() return ref:_displace(i).value end)
+        if not ok or c == 0 or c == nil then break end
+        table.insert(out, string.char(c % 256))
+    end
+    return table.concat(out)
+end
+
 -- Everything a text viewer is showing, flattened. Both diagnostics and good
 -- stream material: this is where "You have struck adamantine!" lives.
 local function textviewer_text(scr)
@@ -320,7 +333,7 @@ local function textviewer_text(scr)
     pcall(function()
         for i = 0, #scr.formatted_text - 1 do
             local span = scr.formatted_text[i]
-            if span and span.text then table.insert(parts, tostring(span.text)) end
+            if span and span.text then table.insert(parts, c_string(span.text)) end
         end
     end)
     local joined = table.concat(parts, ' '):gsub('%s+', ' '):gsub('^%s*(.-)%s*$', '%1')
@@ -1314,6 +1327,7 @@ function report()
         paused = paused,
         pause_kind = antfarm_ui.last_pause_reason and antfarm_ui.last_pause_reason.kind or '',
         pause_type = antfarm_ui.last_pause_reason and tostring(antfarm_ui.last_pause_reason.type) or '',
+        pause_text = antfarm_ui.last_pause_reason and tostring(antfarm_ui.last_pause_reason.text or '') or '',
         screens_enabled = antfarm_ui.screens_enabled and true or false,
         popups_enabled = antfarm_ui.popups_enabled and true or false,
         auto_unpause = antfarm_ui.auto_unpause and true or false,

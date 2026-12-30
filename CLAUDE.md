@@ -35,8 +35,22 @@ Tests are plain `unittest` and hand-rolled Lua assertions; no test framework or 
 
 ### Driving a live fortress
 
-Dwarf Fortress cannot run headlessly, but it can be driven non-interactively, and this is by far the
-fastest way to verify anything touching DFHack:
+`tools/headless.sh` plays whole forts without a window or sound, in copies outside `game/`, at up to
+ten times the usual speed. **Judge a change to the bot by the forts it plays, not only by the tests**:
+nearly every fault fixed so far was invisible until a fort had run for a year or two.
+
+```bash
+tools/headless.sh new 1                      # fresh world, embarks and builds by itself
+tools/headless.sh watch 1                    # population, idle, dead, drink, food, plan step
+tools/headless.sh cmd 1 antfarm_checklist    # any DFHack command, against that game
+tools/headless.sh restart 1                  # save, then go on with the current scripts
+tools/headless.sh stop all
+```
+
+`sync` alone is not always enough: a changed module is reloaded, but the server's loop and the build
+plan's timer keep the code they started with until `restart`.
+
+The visible game can be driven the same way:
 
 ```bash
 cd game && nohup ./dfhack &                  # launch
@@ -79,8 +93,10 @@ game/  (Dwarf Fortress + DFHack, Lua)          antfarm/  (Python)
   antfarm_ui.lua       watchdog     ◄──cmds───   engine.py    Director AI
   antfarm_blueprint.lua  build                   tui.py / twitch.py
   antfarm_embark.lua   site picker
-  antfarm_lever.lua    lockdown
-  antfarm_autoslab.lua memorializer
+  antfarm_common.lua   shared counts: citizens, usable goods, threats
+  antfarm_lever.lua    links the gates; lockdown and release
+  antfarm_rescue.lua   rejoins a split fort, claims goods, ends feuds
+  antfarm_autoslab.lua coffins, slabs, memorials
   antfarm_nobles.lua   appointments
   antfarm_locations.lua zones/temples
   antfarm_orders.lua   order reaper
@@ -191,13 +207,15 @@ what a fort needs and the priority-order problem that is still open.
 
 ### The guided build (`antfarm_blueprint.lua`)
 
-A 22-step state machine over DFHack's Dreamfort blueprints, persisted to `game/antfarm_plan.json`.
+A 24-step state machine over DFHack's Dreamfort blueprints, persisted to `game/antfarm_plan.json`.
 Each step declares a gate (`dig` / `build` / `none`) scoped **to its own level, not the whole fort** —
 gating on the whole excavation starved a live fort of booze (AGENTS.md 6.9). Dreamfort's underground
 levels are not independently placeable; only surface, farming and industry are free choices.
 
 Steps are verified against quickfort's own output, because quickfort reports success having touched
-nothing. A step that does no work is retried and then recorded as a warning rather than silently
+nothing. While a gate is shut the plan digs again what DF dropped (damp stone), and lets a later step
+whose own gate is open go first when a third of the fort is idle; finished steps are gone over every
+ten minutes for buildings that got lost. A step that does no work is retried and then recorded as a warning rather than silently
 skipped. `docs/fortress-build.md` has the full design.
 
 ---

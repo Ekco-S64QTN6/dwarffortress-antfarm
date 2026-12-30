@@ -227,5 +227,43 @@ do
     check('progress persists through the visit', env.visit(c).traded == true)
 end
 
+-- ---------------------------------------------------------------- --
+-- A dry fort beside a caravan full of drink used to ask it for zinc.
+do
+    local w, env = fresh()
+    metals_report(w, {})
+    for k, v in pairs({DRINK = 90, MEAT = 91, FISH = 92, CHEESE = 93, PLANT = 94, FOOD = 95, BARREL = 96, CLOTH = 97}) do
+        w.df.item_type[k] = v; ITEM_TYPE[k] = v
+    end
+    for i = 1, 20 do w.add_citizen(i, 1, 1, 1) end
+    w.df.global.world.items.all = {}
+    w.dfhack.items.getContainedItems = function(it) return it.inside or {} end
+    local wants = env.trade_wants()
+    check('empty stores come before everything else', wants[1].kind == 'provisions' and wants[2].kind == 'provisions')
+
+    local barrel = item('BARREL', {trader = true, value = 10})
+    barrel.inside = {item('DRINK', {trader = true, value = 300})}
+    local empty = item('BARREL', {trader = true, value = 10})
+    local crafts = {}
+    for i = 1, 10 do crafts[i] = item('FIGURINE', {value = 100}) end
+    local plan = env.plan_trade(trade_view({empty, barrel}, crafts))
+    check('it buys the barrel with the drink in it', plan and #plan.buy == 1 and plan.buy[1].item == barrel)
+    check('and pays for the contents too', plan and plan.cost == 310, plan and plan.cost)
+
+    table.insert(w.df.global.world.items.all, (function()
+        local d = item('DRINK'); d.getStackSize = function() return 400 end; return d end)())
+    table.insert(w.df.global.world.items.all, (function()
+        local d = item('MEAT'); d.getStackSize = function() return 400 end; return d end)())
+    check('bandages are next', env.trade_wants()[1].kind == 'cloth' and env.trade_wants()[1].limit == 5)
+    local bolt, robe = item('CLOTH', {trader = true, value = 60}), item('FIGURINE', {trader = true, value = 60})
+    plan = env.plan_trade(trade_view({robe, bolt}, crafts))
+    check('cloth is bought, not whatever costs the same', plan and #plan.buy == 1 and plan.buy[1].item == bolt)
+    for _ = 1, 5 do table.insert(w.df.global.world.items.all, item('CLOTH')) end
+    for _, x in ipairs(env.trade_wants()) do
+        if x.kind == 'provisions' then check('full stores buy none', false, x.label) end
+    end
+    check('a fort with full stores is back to tools', env.trade_wants()[1].label == 'pick')
+end
+
 print(('%d passed, %d failed'):format(pass, fail))
 os.exit(fail == 0 and 0 or 1)
