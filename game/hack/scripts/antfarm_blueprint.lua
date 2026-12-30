@@ -248,6 +248,40 @@ local function discard_foreign_plan(plan, fort)
                      .. 'is %s; re-survey before building'):format(why, tostring(fort)))
 end
 
+-- The plan is also stored inside the save (dfhack.persistent), and that copy wins.
+--
+-- The file on its own is one plan for every fort and every moment: after a crash
+-- DF comes back from the last seasonal autosave while the file still describes the
+-- fort as it was at the crash, so steps count as done that the loaded map has never
+-- seen. The copy in the save rolls back together with the map, follows a renamed or
+-- copied save folder, and cannot be deleted by accident. The file stays for the
+-- tools that read it, and for forts saved before this existed.
+local PLAN_KEY = 'antfarm/plan'
+
+local function plan_from_save()
+    if not (dfhack.persistent and dfhack.isMapLoaded()) then return nil end
+    local ok, data = pcall(function()
+        local entry = dfhack.persistent.get(PLAN_KEY)
+        return entry and entry.value ~= '' and json.decode(entry.value) or nil
+    end)
+    return ok and type(data) == 'table' and data or nil
+end
+
+-- The same fort whatever its save folder is called. The rest of the identity must
+-- match: a world keeps this storage when its fort is lost and another is founded.
+local function same_site(a, b)
+    local function site(id) return tostring(id or ''):match('^[^/]*/(.+)$') end
+    return site(a) ~= nil and site(a) == site(b)
+end
+
+local function write_plan(plan)
+    pcall(json.encode_file, plan, PLAN_FILE)
+    if not (dfhack.persistent and dfhack.isMapLoaded()) then return end
+    pcall(function()
+        dfhack.persistent.save{key = PLAN_KEY, value = json.encode(plan, {pretty = false})}
+    end)
+end
+
 local function load_plan()
     local fort = fort_identity()
     -- Validate the cached plan too, not just a freshly loaded one. reqscript
@@ -258,12 +292,19 @@ local function load_plan()
             discard_foreign_plan(antfarm_plan, fort)
             antfarm_plan = default_plan()
             antfarm_plan.fort = fort
-            pcall(json.encode_file, antfarm_plan, PLAN_FILE)
+            write_plan(antfarm_plan)
         end
         return antfarm_plan
     end
-    local ok, data = pcall(json.decode_file, PLAN_FILE)
-    antfarm_plan = (ok and type(data) == 'table') and data or default_plan()
+    local saved = plan_from_save()
+    if saved and fort and same_site(saved.fort, fort) then
+        -- It came out of this very save: a renamed folder does not make it foreign.
+        antfarm_plan = saved
+        antfarm_plan.fort = fort
+    else
+        local ok, data = pcall(json.decode_file, PLAN_FILE)
+        antfarm_plan = (ok and type(data) == 'table') and data or default_plan()
+    end
     if plan_is_foreign(antfarm_plan, fort) then
         discard_foreign_plan(antfarm_plan, fort)
         antfarm_plan = default_plan()
@@ -283,7 +324,7 @@ local function save_plan()
     if not antfarm_plan then return end
     -- Stamp every write, so a plan can always be matched back to its fort.
     if not antfarm_plan.fort then antfarm_plan.fort = fort_identity() end
-    pcall(json.encode_file, antfarm_plan, PLAN_FILE)
+    write_plan(antfarm_plan)
 end
 
 -- ---------------------------------------------------------------- --
@@ -723,6 +764,7 @@ local NON_PROGRESS = {
     'outside map boundary',
     'Invalid key sequences',
     'could not be designated',
+    'Unsuitable tiles',
     'missing buildings',
     'skipped',
 }
@@ -784,29 +826,188 @@ end
 -- reached its shaft only through vent ramps, lost that route, and left one dwarf
 -- starving below with the picks while six stood on the surface beside the food.
 -- Nothing else ever puts these back, so check them on every poll.
+--
+-- /surface2 lays stockpiles over the same tiles. Laid before the stairs are dug, they
+-- stop them for good: DF cancels the job ("Inappropriate dig square") every time. A
+-- fort starved in two halves that way, so the stockpile gives up those tiles.
 local ENTRANCE_DX = {-1, 1}     -- /surface_clear_small's two `j` tiles
 local MAX_ENTRANCE_TRIES = 5
 
+-- What stands on a tile: the building that is really in the way, or nil; and the
+-- stockpile marked out there, if that is all there is.
+local function obstacle_at(x, y, z)
+    local ok, b = pcall(dfhack.buildings.findAtTile, xyz2pos(x, y, z))
+    if not ok or not b then return nil end
+    local okt, kind = pcall(function() return b:getType() end)
+    if okt and kind == df.building_type.Stockpile then return nil, b end
+    if okt and kind == df.building_type.Civzone then return nil end
+    return b
+end
+
+-- Take one tile out of a stockpile; the rest of it, and what lies there, stays.
+local function release_tile(pile, x, y, z)
+    return pcall(function()
+        local room = pile.room
+        room.extents[(x - room.x) + (y - room.y) * room.width] = 0
+        dfhack.maps.getTileBlock(x, y, z).occupancy[x % 16][y % 16].building = 0
+    end)
+end
+
+-- ---------------------------------------------------------------- --
+-- lost work                                                        --
+-- ---------------------------------------------------------------- --
+
+-- A step counts as done once it is applied, but what it laid down can still go: DF
+-- drops a cancelled job together with its building, a troll knocks a door in, and
+-- quickfort leaves out every tile it finds covered. Two forts never got the wall their
+-- roof ramp leans on, so nobody could climb up and 49 floors held the plan for a year.
+--
+-- Quickfort leaves alone what already stands, so applying a finished step's #build
+-- sections again adds only what is missing.
+
+-- The #build sections behind each blueprint in Dreamfort's file, with the levels its
+-- meta blueprint moves up or down first: {['/surface7'] = {{label=, dz=}, ...}}.
+function build_sections(csv_text)
+    local mode, members, current, dz = {}, {}, nil, 0
+    for line in (csv_text .. '\n'):gmatch('(.-)\r?\n') do
+        local kind, label = line:match('^"?#(%a+) label%(([%w_]+)%)')
+        if kind then
+            mode[label] = kind
+            current, dz = kind == 'meta' and {} or nil, 0
+            members['/' .. label] = current or {{label = label, dz = 0}}
+        elseif line:match('^"?#%a') then
+            current = nil
+        elseif current then
+            local dir, n = line:match('^#([<>])(%d*)')
+            if dir then dz = dz + (dir == '<' and 1 or -1) * (tonumber(n) or 1) end
+            local member = line:match('^[%w_]+/([%w_]+)')
+            if member then table.insert(current, {label = member, dz = dz}) end
+        end
+    end
+    local out = {}
+    for bp, list in pairs(members) do
+        out[bp] = {}
+        for _, m in ipairs(list) do
+            if mode[m.label] == 'build' then table.insert(out[bp], m) end
+        end
+    end
+    return out
+end
+
+local sections
+
+local function step_builds(step)
+    if not sections then
+        local f = io.open('blueprints/' .. DREAMFORT, 'r')
+        if not f then return {} end
+        sections = build_sections(f:read('*a'))
+        f:close()
+    end
+    if not step.parts then return sections[step.bp] or {} end
+    local out = {}
+    for _, part in ipairs(step.parts) do
+        for _, m in ipairs(sections[part] or {}) do table.insert(out, m) end
+    end
+    return out
+end
+
+-- DF gives a building its material by distance, not by whether anyone can get there. A
+-- boulder in a sealed pocket then holds the job for good: it is not suspended, it has its
+-- item, and nobody ever takes it. Set that boulder aside and drop the building; the
+-- touch-up, or whichever module placed it, puts it down again with another.
+local MAX_DROPPED = 20
+
+function drop_unreachable()
+    local common = reqscript('antfarm_common')
+    local home, stuck = {}, {}
+    for _, u in ipairs(common.citizens()) do
+        home[common.walk_group(u.pos.x, u.pos.y, u.pos.z)] = true
+    end
+    if next(home) == nil then return 0 end
+    for _, b in ipairs(df.global.world.buildings.all) do
+        local job = #b.jobs > 0 and b.jobs[0]
+        if job and job.job_type == df.job_type.ConstructBuilding and #stuck < MAX_DROPPED then
+            for i = 0, #job.items - 1 do
+                local it = job.items[i].item
+                if it and it.flags.on_ground
+                        and not home[common.walk_group(it.pos.x, it.pos.y, it.pos.z)] then
+                    table.insert(stuck, {building = b, item = it})
+                    break
+                end
+            end
+        end
+    end
+    for _, s in ipairs(stuck) do
+        s.item.flags.forbid = true
+        pcall(dfhack.buildings.deconstruct, s.building)
+    end
+    return #stuck
+end
+
+local MAX_TOUCH_UPS = 3
+
+-- Rebuild what finished steps have lost. A section that will not stay up is left alone
+-- after a few tries. Returns how many buildings were placed.
+function touch_up(plan)
+    if not plan.levels or not plan.anchor then return 0 end
+    plan.touched = plan.touched or {}
+    drop_unreachable()
+    local placed, changed = 0, false
+    for i = 1, math.min(plan.step - 1, #PLAN) do
+        local z = plan.levels[PLAN[i].level]
+        for _, m in ipairs(z and step_builds(PLAN[i]) or {}) do
+            local cursor = ('%d,%d,%d'):format(plan.anchor.x, plan.anchor.y, z + m.dz)
+            local ok, output = pcall(dfhack.run_command_silent,
+                ('quickfort run %s -n /%s --cursor %s -d -v'):format(DREAMFORT, m.label, cursor))
+            output = ok and output or ''
+            local missing = tonumber(output:match('Buildings designated: (%d+)')) or 0
+            -- Only a stockpile in the way: the building was planned there, the stock can
+            -- lie elsewhere. Not for floors, which Dreamfort does lay under stockpiles.
+            local covered = {}
+            for what, sx, sy, sz in output:gmatch('no room for ([^\n]-) at %((%d+), (%d+), (%d+)%)') do
+                local at = {tonumber(sx), tonumber(sy), tonumber(sz)}
+                local building, pile = obstacle_at(at[1], at[2], at[3])
+                if pile and not building and what ~= 'Floor' then
+                    table.insert(covered, {pile, at[1], at[2], at[3]})
+                end
+            end
+            local tries = plan.touched[m.label] or 0
+            if missing + #covered == 0 then
+                if tries > 0 then plan.touched[m.label], changed = nil, true end
+            elseif tries < MAX_TOUCH_UPS then
+                for _, c in ipairs(covered) do release_tile(c[1], c[2], c[3], c[4]) end
+                local r = run_quickfort('run', '/' .. m.label, cursor)
+                placed = placed + (r.effective or 0)
+                plan.touched[m.label], changed = tries + 1, true
+            end
+        end
+    end
+    if changed then save_plan() end
+    return placed
+end
+
 function ensure_entrance(plan)
     if not plan.levels or not plan.anchor or plan.step <= 2 then return 0 end
-    if (plan.entrance_tries or 0) >= MAX_ENTRANCE_TRIES then return 0 end
     local S = df.tiletype_shape
     local z, y = plan.levels.surface, plan.anchor.y
-    local tiles = {}
+    local tiles, blocked = {}, {}
     for _, dx in ipairs(ENTRANCE_DX) do
         local x = plan.anchor.x + dx
         local block = dfhack.maps.getTileBlock(x, y, z)
         if not block then return 0 end
         local shape = df.tiletype.attrs[block.tiletype[x % 16][y % 16]].shape
         local des = block.designation[x % 16][y % 16]
-        if shape == S.STAIR_DOWN or shape == S.STAIR_UPDOWN or des.dig ~= df.tile_dig_designation.No then
-            return 0        -- already there, or already on its way
+        if shape == S.STAIR_DOWN or shape == S.STAIR_UPDOWN then
+            plan.entrance_tries = 0     -- a working door; a later loss starts afresh
+            return 0
         end
-        local okb, building = pcall(dfhack.buildings.findAtTile, xyz2pos(x, y, z))
-        local free = not (okb and building)
-        table.insert(tiles, {x = x, block = block, des = des,
-                             floor = free and shape ~= S.WALL and shape ~= S.EMPTY})
+        if des.dig ~= df.tile_dig_designation.No then return 0 end   -- on its way
+        local building, pile = obstacle_at(x, y, z)
+        if building then table.insert(blocked, building) end
+        table.insert(tiles, {x = x, block = block, des = des, pile = pile,
+                             floor = not building and shape ~= S.WALL and shape ~= S.EMPTY})
     end
+    if (plan.entrance_tries or 0) >= MAX_ENTRANCE_TRIES then return 0 end
     for _, job in utils.listpairs(df.global.world.jobs.list) do
         local ok, here = pcall(function()
             return job.pos.z == z and job.pos.y == y
@@ -817,12 +1018,19 @@ function ensure_entrance(plan)
     local placed = 0
     for _, t in ipairs(tiles) do
         if t.floor then
+            if t.pile then release_tile(t.pile, t.x, y, z) end
             t.des.dig = df.tile_dig_designation.DownStair
             t.block.flags.designated = true
             placed = placed + 1
         end
     end
-    if placed > 0 then
+    -- Both tiles built over: no workshop is worth the only way in. Take one down;
+    -- a later poll finds the tile free.
+    if placed == 0 and #blocked == #tiles then
+        pcall(dfhack.buildings.deconstruct, blocked[1])
+        print('antfarm_blueprint: both surface stair tiles are built over; removing one building')
+    end
+    if placed > 0 or #blocked == #tiles then
         plan.entrance_tries = (plan.entrance_tries or 0) + 1
         print(('antfarm_blueprint: surface stairs were missing; designated %d again (try %d/%d)')
             :format(placed, plan.entrance_tries, MAX_ENTRANCE_TRIES))
@@ -909,6 +1117,77 @@ function extend_vents(plan)
     end
     plan.vents_extended = true
     return tiles
+end
+
+-- Lay the central shaft again. Tiles that are already stairs are left alone, so this
+-- only fills in what DF dropped or a cave-in took. For antfarm_rescue, when citizens
+-- cannot reach their food. Returns how many tiles were designated.
+function repair_shaft(plan)
+    local index
+    for i, step in ipairs(PLAN) do if step.repeat_down then index = i end end
+    if not index or not plan.levels or plan.step <= index then return 0 end
+    local cursor = cursor_arg(plan, PLAN[index].level)
+    if not cursor then return 0 end
+    local span = (plan.levels.surface - 1) - plan.levels.industry + 1
+    local r = run_quickfort('run', PLAN[index].bp, cursor,
+                            'down,' .. math.max(1, math.ceil(span / 2)))
+    return r.ok and r.effective or 0
+end
+
+-- Levels of the central shaft that cannot be walked to from the surface, although their
+-- stairs are dug. Every level below the first one listed is out of reach too.
+function severed_levels(plan)
+    local out = {}
+    if not plan.levels or not plan.anchor or plan.step <= 4 then return out end
+    local ax, ay = plan.anchor.x, plan.anchor.y
+    local function groups(z)
+        local set, any = {}, false
+        for _, o in ipairs({{-1, 0}, {1, 0}, {0, -1}, {0, 1}}) do
+            local block = dfhack.maps.getTileBlock(ax + o[1], ay + o[2], z)
+            local g = block and block.walkable[(ax + o[1]) % 16][(ay + o[2]) % 16] or 0
+            if g ~= 0 then set[g], any = true, true end
+        end
+        return set, any
+    end
+    local home, known = groups(plan.levels.surface)
+    if not known then return out end
+    for z = plan.levels.surface - 1, plan.levels.industry, -1 do
+        local here, dug = groups(z)
+        local joined = not dug
+        for g in pairs(here) do if home[g] then joined = true end end
+        if not joined then table.insert(out, z) end
+    end
+    return out
+end
+
+-- The surface stairs can only be dug from the surface. When the picks are below, dig
+-- the other way: a ramp cut from the top of the shaft opens the floor above it, and a
+-- dwarf walks up and out. Returns the number of tiles designated.
+function dig_out(plan)
+    if not plan.levels or not plan.anchor or plan.step <= 2 then return 0 end
+    local S = df.tiletype_shape
+    local top, y = plan.levels.surface, plan.anchor.y
+    local function shape_at(x, z)
+        local block = dfhack.maps.getTileBlock(x, y, z)
+        return block and df.tiletype.attrs[block.tiletype[x % 16][y % 16]].shape, block
+    end
+    for _, dx in ipairs(ENTRANCE_DX) do
+        local stair, x = shape_at(plan.anchor.x + dx, top - 1), plan.anchor.x + 2 * dx
+        local wall, block = shape_at(x, top - 1)
+        local above = shape_at(x, top)
+        local building, pile = obstacle_at(x, y, top)
+        if (stair == S.STAIR_UP or stair == S.STAIR_UPDOWN) and wall == S.WALL
+                and above ~= S.WALL and above ~= S.EMPTY and above ~= S.RAMP_TOP
+                and not building then
+            if pile then release_tile(pile, x, y, top) end
+            local des = block.designation[x % 16][y % 16]
+            if des.dig ~= df.tile_dig_designation.No then return 0 end
+            des.dig = df.tile_dig_designation.Ramp
+            block.flags.designated = true
+            return 1
+        end
+    end
+    return 0
 end
 
 -- The game must actually be on the map before quickfort touches anything.
@@ -1165,6 +1444,18 @@ end
 
 -- Anchor the fort somewhere sensible and start building. Idempotent: calling it
 -- on a fort that is already anchored just makes sure auto mode is running.
+-- Start the plan at a new spot. Everything it remembered was about the old one: orders
+-- counted as placed, attempts, warnings, lost buildings.
+local function found(x, y, levels, farming_mode)
+    local old = load_plan()
+    antfarm_plan = default_plan()
+    antfarm_plan.fort, antfarm_plan.auto = old.fort, old.auto
+    antfarm_plan.anchor = {x = x, y = y}
+    antfarm_plan.levels = levels
+    antfarm_plan.farming_mode = farming_mode
+    save_plan()
+end
+
 function autostart(min_quality)
     if not dfhack.isMapLoaded() then
         dfhack.printerr('antfarm_blueprint: no fortress map loaded')
@@ -1196,19 +1487,7 @@ function autostart(min_quality)
         return false
     end
 
-    plan.anchor = {x = best.x, y = best.y}
-    plan.levels = best.levels
-    plan.farming_mode = best.farming_mode
-    plan.step = 1
-    plan.orders_done = {}
-    plan.vents_extended = false
-    plan.entrance_tries = 0
-    plan.attempts = {}
-    plan.warnings = {}
-    plan.gate_since = 0
-    plan.gate_pending = -1
-    plan.stalled = false
-    save_plan()
+    found(best.x, best.y, best.levels, best.farming_mode)
 
     print(('antfarm_blueprint: anchored at %d,%d  (footprint %d%% usable)')
         :format(best.x, best.y, best.quality))
@@ -1414,10 +1693,12 @@ end
 -- before /surface2 gave anyone but the miners a job, with five of seven idle.
 local MIN_STEP_INTERVAL = 60
 local AUTO_POLL_SEC = 10
+local TOUCH_UP_SEC = 600
 local AUTO_FRAMES = 30         -- see antfarm_server: 'frames' is the only unit
                                -- that keeps running while the game is paused
 local auto_timer
 local auto_last = 0
+local touch_last = 0
 
 local function wall_sec()
     local ok, ms = pcall(dfhack.getTickCount)
@@ -1474,6 +1755,16 @@ local function auto_tick()
     if now - auto_last >= AUTO_POLL_SEC then
         auto_last = now
         if dfhack.isMapLoaded() and plan.anchor then pcall(ensure_entrance, plan) end
+        if now - touch_last >= TOUCH_UP_SEC and dfhack.isMapLoaded() and game_is_drivable()
+                and not reqscript('antfarm_common').threats().serious then
+            touch_last = now
+            local safe, n = pcall(touch_up, plan)
+            if not safe then
+                dfhack.printerr('antfarm_blueprint: touch-up failed: ' .. tostring(n))
+            elseif n > 0 then
+                print(('antfarm_blueprint: put back %d thing(s) finished steps had lost'):format(n))
+            end
+        end
         if dfhack.isMapLoaded() and plan.anchor and plan.step <= #PLAN then
             local step = PLAN[plan.step]
             local paced = step.gate == 'build' or (plan.attempts[tostring(plan.step)] or 0) > 0
@@ -1705,13 +1996,7 @@ local function cmd_here()
         return
     end
 
-    local plan = load_plan()
-    plan.anchor = {x = cx, y = cy}
-    plan.levels = levels
-    plan.farming_mode = plan_farming_mode
-    plan.step = 1
-    plan.orders_done = {}
-    save_plan()
+    found(cx, cy, levels, plan_farming_mode)
 
     local quality = footprint_quality(cx, cy, levels.surface)
     print(('antfarm_blueprint: anchored at %d,%d'):format(cx, cy))
@@ -1853,6 +2138,8 @@ elseif verb == 'autostart' then
         end
     end
     autostart(q)
+elseif verb == 'touchup' then
+    print(('antfarm_blueprint: put back %d lost building(s)'):format(touch_up(load_plan())))
 elseif verb == 'unstick' then
     local n = unstick()
     if n == 0 then print('antfarm_blueprint: no designations were touching water.') end
@@ -1891,5 +2178,5 @@ elseif verb == 'simple' then
 else
     print(dfhack.script_help and dfhack.script_help() or
         'usage: antfarm_blueprint survey|here|autostart|status|list|next|skip|auto|orders|'
-        .. 'unstick|cancel_stuck|reset|simple')
+        .. 'touchup|unstick|cancel_stuck|reset|simple')
 end

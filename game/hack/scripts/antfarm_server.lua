@@ -710,6 +710,23 @@ local function subsystems_summary()
         }
     end)
 
+    ask('antfarm_rescue', function(rep)
+        summary.rescue = {
+            -- Citizens who cannot walk to any food or drink.
+            cut_off = rep.cut_off or 0,
+            names = arr(rep.names or {}),
+            severed_levels = rep.severed or 0,
+        }
+    end)
+
+    ask('antfarm_lever', function(rep)
+        summary.gates = {
+            levers = rep.levers or 0,
+            linked = rep.linked or 0,
+            closed = rep.closed or 0,
+        }
+    end)
+
     ask('antfarm_military', function(rep)
         summary.military = {
             squads = rep.squads or 0,
@@ -724,6 +741,7 @@ local function subsystems_summary()
             ghost_count = rep.ghost_count or 0,
             pending_engrave_orders = rep.pending_engrave_orders or 0,
             blank_slabs = rep.blank_slabs or 0,
+            unburied = rep.unburied or 0,
         }
     end)
 
@@ -1160,14 +1178,15 @@ local function check_heartbeat()
 end
 
 -- Fort-management subsystems, in the order they matter when several have work
--- queued in the same cycle: a mood first (a stalled one loses a dwarf for
--- good), then food and drink, then stop wasting effort (orders), then unblock
+-- queued in the same cycle: dwarves cut off from their food and the gates first,
+-- then a mood (a stalled one loses a dwarf for good), then food and drink, then stop wasting effort (orders), then unblock
 -- the fort's only source of what it cannot make (trade), then people, rooms and
 -- defence.
 local SUBSYSTEMS = {
+    'antfarm_rescue', 'antfarm_lever',
     'antfarm_mood', 'antfarm_sustenance', 'antfarm_orders', 'antfarm_trade', 'antfarm_nobles',
     'antfarm_locations', 'antfarm_quarters', 'antfarm_defence',
-    'antfarm_military',
+    'antfarm_military', 'antfarm_autoslab',
 }
 
 -- One module per poll, round-robin. Each module already gates its own work on a
