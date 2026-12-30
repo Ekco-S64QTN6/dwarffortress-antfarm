@@ -6,6 +6,10 @@
 -- the second alarm of the same siege, and nothing ever opened it afterwards, so every
 -- decision here is made from what the linked gate is doing.
 --
+-- Whoever is outside when the gates close stays outside. Dreamfort brings a burrow
+-- "Inside" and an alert "Siege" for that and leaves the area to the player; here it is
+-- everything below ground and the levers, and the alert is on while the danger is.
+--
 -- Runs by itself (tick), is called by the Antfarm client when the fort pauses on a
 -- danger, and works by hand from the DFHack console.
 --
@@ -298,6 +302,80 @@ end
 local WATCH_SEC = 5         -- a gate that closes late is a gate left open
 local LINK_EVERY_SEC = 120
 local CALM_SEC = 60         -- the last goblin out of sight is not yet the last goblin
+local ALERT, BURROW = 'Siege', 'Inside'
+local REACH = 40            -- no level of Dreamfort is wider
+
+local function siege_alert()
+    local list = df.global.ui.alerts.list
+    for i = 0, #list - 1 do
+        for _, id in ipairs(list[i].burrows) do
+            local burrow = df.burrow.find(id)
+            if list[i].name == ALERT and burrow and burrow.name == BURROW then return i, burrow end
+        end
+    end
+end
+
+-- Whole blocks of 16 by 16. Tile by tile a hundred thousand calls stopped the game for
+-- more than a minute with the goblins at the gate; one call makes the block's mask, and
+-- its sixteen rows are filled in place.
+local function cover_block(burrow, block)
+    dfhack.burrows.setAssignedBlockTile(burrow, block, 0, 0, true)
+    local link = block.block_burrows.next
+    while link do
+        if link.item.id == burrow.id then
+            for row = 0, 15 do link.item.tile_bitmask.bits[row] = 0xFFFF end
+            return 1
+        end
+        link = link.next
+    end
+    return 0
+end
+
+-- Only an area nobody has drawn: an operator's own stays as it is.
+local function draw_inside(burrow)
+    if #burrow.block_x > 0 then return true end
+    local plan = reqscript('antfarm_blueprint').plan_summary()
+    if not plan or not plan.levels or not plan.levels.surface then return false end
+    local top, n = plan.levels.surface - 1, 0
+    local bottom = (plan.levels.apartments or top) - 4
+    for z = bottom, top do
+        for x = plan.anchor.x - REACH, plan.anchor.x + REACH, 16 do
+            for y = plan.anchor.y - REACH, plan.anchor.y + REACH, 16 do
+                local block = dfhack.maps.getTileBlock(x, y, z)
+                if block then n = n + cover_block(burrow, block) end
+            end
+        end
+    end
+    -- The levers stand above ground, and somebody has to pull them.
+    for _, bld in ipairs(find_defence_levers()) do
+        for dx = -1, 1 do
+            for dy = -1, 1 do
+                local x, y = bld.centerx + dx, bld.centery + dy
+                local block = dfhack.maps.getTileBlock(x, y, bld.z)
+                if block then dfhack.burrows.setAssignedBlockTile(burrow, block, x % 16, y % 16, true) end
+            end
+        end
+    end
+    return n > 0
+end
+
+function call_inside()
+    local i, burrow = siege_alert()
+    if not i or df.global.ui.alerts.civ_alert_idx ~= 0 or not draw_inside(burrow) then return false end
+    df.global.ui.alerts.civ_alert_idx = i
+    note('ALERT: everyone below ground')
+    return true
+end
+
+-- Whoever set another alert keeps it.
+function stand_down()
+    local i = siege_alert()
+    if not i or df.global.ui.alerts.civ_alert_idx ~= i then return false end
+    df.global.ui.alerts.civ_alert_idx = 0
+    note('all clear: the alert is off')
+    return true
+end
+
 local STRAGGLER_SEC = 300   -- a few left behind, or one dead thing in a pond, for this long
 
 function tick()
@@ -314,9 +392,15 @@ function tick()
     -- One straggler nobody can get at must not shut out caravans and migrants for good.
     local over = not t.any and now - (st.last_threat or -CALM_SEC) >= CALM_SEC
         or now - (st.last_serious or -STRAGGLER_SEC) >= STRAGGLER_SEC
+    local function alert(change)
+        local oka, err = pcall(change)
+        if not oka then dfhack.printerr('antfarm_lever: the alert failed: ' .. tostring(err)) end
+    end
     if t.serious then
+        alert(call_inside)
         lockdown()
     elseif over then
+        alert(stand_down)
         release()
         if now - (st.last_link or -LINK_EVERY_SEC) >= LINK_EVERY_SEC then
             st.last_link = now

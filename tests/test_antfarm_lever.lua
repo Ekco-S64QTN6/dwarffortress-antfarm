@@ -163,5 +163,54 @@ do
     check('but not for good', #w.commands == 2)
 end
 
+-- Dreamfort's "Inside" burrow has no area and its "Siege" alert was never sounded.
+do
+    local w = world()
+    w.bridge(1, 'outer main gate'); w.lever(2, 'outer main gate', 1)
+    local inside = {id = 7, name = 'Inside', block_x = stub.vector{}}
+    w.df.burrow = {find = function(id) return id == 7 and inside or nil end}
+    local alerts = {list = stub.vector{{name = 'Inactive', burrows = {}}, {name = 'Siege', burrows = {7}}}, civ_alert_idx = 0}
+    w.df.global.ui.alerts = alerts
+    local drawn, blocks, calls = {}, {}, 0
+    w.dfhack.maps.getTileBlock = function(x, y, z)
+        if z > 41 and z ~= 1 then return nil end
+        local key = (x // 16) .. ',' .. (y // 16) .. ',' .. z
+        blocks[key] = blocks[key] or {block_burrows = {}}
+        return blocks[key]
+    end
+    w.dfhack.burrows = {setAssignedBlockTile = function(b, block, tx, ty, on)
+        calls = calls + 1
+        if not block.block_burrows.next then
+            local mask = {id = b.id, tile_bitmask = {bits = {}}}
+            block.block_burrows.next = {item = mask}
+            b.block_x:push(1); drawn[#drawn + 1] = mask
+        end
+    end}
+    w.scripts = {antfarm_blueprint = {plan_summary = function()
+        return w.plan end}}
+    w.now = 1000000
+    local env = load(w)
+    local function step(ms) w.advance(ms); env.antfarm_lever_state.last_pull = {}; env.tick() end
+    local beast = {beast = true, citizen = false, flags1 = {}}
+    w.df.global.world.units.active:push(beast)
+    step(10000)
+    check('without a plan there is no area, and no alert', alerts.civ_alert_idx == 0)
+    w.plan = {anchor = {x = 50, y = 50}, levels = {surface = 42, apartments = 30}}
+    step(10000)
+    check('danger draws the area below ground and sounds the alert', alerts.civ_alert_idx == 1 and #drawn > 300, #drawn)
+    check('whole blocks at a time, or the game stands still', calls < 1000 and drawn[1].tile_bitmask.bits[15] == 0xFFFF, calls)
+    local n = #drawn
+    beast.active = false
+    step(70000)
+    check('the alert ends with the danger', alerts.civ_alert_idx == 0)
+    beast.active = true
+    step(10000)
+    check('an area that is there is not drawn again', alerts.civ_alert_idx == 1 and #drawn == n)
+    alerts.civ_alert_idx = 5
+    beast.active = false
+    step(70000)
+    check("the operator's own alert stays on", alerts.civ_alert_idx == 5)
+end
+
 print(('\n%d passed, %d failed'):format(pass, fail))
 os.exit(fail == 0 and 0 or 1)
