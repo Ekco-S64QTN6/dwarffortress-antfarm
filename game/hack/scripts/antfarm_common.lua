@@ -23,6 +23,18 @@ end
 
 -- The fort can use it: not a merchant's, not forbidden, not rotten, not gone.
 -- `free` also asks that nothing is holding it (a job, a building, a pair of hands).
+-- How much of the adult population stands about with nothing to do, 0 to 1.
+function idle_share()
+    local idle, adults = 0, 0
+    for _, u in ipairs(citizens()) do
+        if dfhack.units.isAdult(u) then
+            adults = adults + 1
+            if not u.job.current_job then idle = idle + 1 end
+        end
+    end
+    return adults > 0 and idle / adults or 0
+end
+
 function usable(it, free)
     local f = it.flags
     if f.trader or f.forbid or f.removed or f.garbage_collect or f.rotten or f.hostile then

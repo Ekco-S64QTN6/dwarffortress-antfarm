@@ -1209,7 +1209,7 @@ local function record_warning(plan, step, index, text)
     dfhack.printerr(('antfarm_blueprint: step %d (%s) %s'):format(index, step.bp, text))
 end
 
-function apply_step(index, force)
+function apply_step(index, force, ahead)
     local plan = load_plan()
     local step = PLAN[index]
     if not step then
@@ -1317,12 +1317,18 @@ function apply_step(index, force)
         if why then record_warning(plan, step, index, 'vents not extended -- ' .. tostring(why)) end
     end
 
-    plan.step = index + 1
     plan.last_run = os.time()
-    plan.gate_since = 0
-    plan.gate_pending = -1
-    plan.stalled = false
-    plan.stall_reason = nil
+    plan.ahead = plan.ahead or {}
+    if ahead then
+        plan.ahead[tostring(index)] = true
+    else
+        plan.step = index + 1
+        while plan.ahead[tostring(plan.step)] do plan.step = plan.step + 1 end
+        plan.gate_since = 0
+        plan.gate_pending = -1
+        plan.stalled = false
+        plan.stall_reason = nil
+    end
     save_plan()
 
     -- Import an orders library once the fort is far enough along to use it.
@@ -1351,6 +1357,7 @@ function skip_step()
         return false
     end
     plan.step = old_step + 1
+    while (plan.ahead or {})[tostring(plan.step)] do plan.step = plan.step + 1 end
     plan.last_run = os.time()
     plan.gate_since = 0
     plan.gate_pending = -1
@@ -1514,6 +1521,23 @@ local function tile_is_wet(x, y, z)
         or mat == df.tiletype_material.RIVER or mat == df.tiletype_material.BROOK
 end
 
+-- Would digging this tile let water in? Water beside it on the same level does, and so
+-- does an aquifer on any side. A pond overhead, or one below, does not: a dug tile
+-- keeps its ceiling and its floor. DF calls that "damp" and drops the order all the same.
+local function would_flood(x, y, z, dig)
+    for dx = -1, 1 do
+        for dy = -1, 1 do
+            if tile_is_wet(x + dx, y + dy, z) then return true end
+        end
+    end
+    for _, dz in ipairs({1, -1}) do
+        local _, des = tile_at(x, y, z + dz)
+        if des and des.water_table then return true end
+    end
+    if dig == df.tile_dig_designation.Default then return false end
+    return tile_is_wet(x, y, z + 1) or tile_is_wet(x, y, z - 1)
+end
+
 -- Undesignate dig orders on tiles next to water (in any of the 6 directions).
 -- Returns how many were cleared.
 function unstick(levels)
@@ -1546,11 +1570,7 @@ function unstick(levels)
                         local x = block.map_pos.x + bx
                         local y = block.map_pos.y + by
                         local z = block.map_pos.z
-                        local wet = false
-                        for _, d in ipairs({{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}}) do
-                            if tile_is_wet(x + d[1], y + d[2], z + d[3]) then wet = true; break end
-                        end
-                        if wet then
+                        if would_flood(x, y, z, des.dig) then
                             des.dig = df.tile_dig_designation.No
                             block.flags.designated = true
                             cleared = cleared + 1
@@ -1646,6 +1666,64 @@ function clear_sealed(plan, scope)
     return #sealed
 end
 
+-- DF drops a digging order when the miner finds damp stone, and says so once. Under a
+-- pond that took the three tiles joining the north rooms to the rest: 100 designations
+-- behind them stood for good, and no farm was ever laid out. Known damp stone can be dug,
+-- so do what a player does and designate it again, unless water would come in.
+local DIG_BLUEPRINT = {farming = '/farming1', industry = '/industry1', services = '/services1',
+                       guildhall = '/guildhall1', suites = '/suites1', apartments = '/apartments1'}
+local DIG_REACH = 40        -- no level of Dreamfort is wider
+local MAX_REDIGS = 60       -- each row dug can turn up the next damp one
+local REDIG_EVERY_SEC = 30
+
+function redesignate(plan, scope)
+    local working = {}
+    for _, job in utils.listpairs(df.global.world.jobs.list) do
+        local ok, key = pcall(function() return job.pos.x .. ',' .. job.pos.y .. ',' .. job.pos.z end)
+        if ok then working[key] = true end
+    end
+    local function designated(z)
+        local out = {}
+        for x = plan.anchor.x - DIG_REACH, plan.anchor.x + DIG_REACH do
+            for y = plan.anchor.y - DIG_REACH, plan.anchor.y + DIG_REACH do
+                local block, des = tile_at(x, y, z)
+                if block and des.dig ~= df.tile_dig_designation.No then
+                    out[x .. ',' .. y .. ',' .. z] = {x = x, y = y, des = des}
+                end
+            end
+        end
+        return out
+    end
+    plan.redug = plan.redug or {}
+    local total = 0
+    for _, level in ipairs(scope) do
+        local z, bp = plan.levels[level], DIG_BLUEPRINT[level]
+        if z and bp and (plan.redug[level] or 0) < MAX_REDIGS then
+            local before, added = designated(z), 0
+            pcall(dfhack.run_command_silent, ('quickfort run %s -n %s --cursor %d,%d,%d')
+                :format(DREAMFORT, bp, plan.anchor.x, plan.anchor.y, z))
+            for key, t in pairs(designated(z)) do
+                if not before[key] then
+                    if working[key] or would_flood(t.x, t.y, z, t.des.dig) then
+                        t.des.dig = df.tile_dig_designation.No
+                    else
+                        added = added + 1
+                    end
+                end
+            end
+            if added > 0 then
+                plan.redug[level] = (plan.redug[level] or 0) + 1
+                total = total + added
+            end
+        end
+    end
+    if total > 0 then
+        print(('antfarm_blueprint: %d tile(s) DF had dropped are to be dug again'):format(total))
+        save_plan()
+    end
+    return total
+end
+
 local function remediate(plan, reason)
     print('antfarm_blueprint: build stalled -- ' .. tostring(reason))
     -- Suspended constructions are the commonest cause and the cheapest fix.
@@ -1668,6 +1746,8 @@ local function remediate(plan, reason)
         if sealed > 0 then
             record_warning(plan, step, plan.step,
                 ('dropped %d sealed dig designation(s) nothing could reach'):format(sealed))
+            plan.redug = plan.redug or {}
+            for _, level in ipairs(step.gate_levels or {step.level}) do plan.redug[level] = MAX_REDIGS end
             return ('dropped %d sealed designation(s)'):format(sealed)
         end
     end
@@ -1699,6 +1779,7 @@ local AUTO_FRAMES = 30         -- see antfarm_server: 'frames' is the only unit
 local auto_timer
 local auto_last = 0
 local touch_last = 0
+local redig_last = 0
 
 local function wall_sec()
     local ok, ms = pcall(dfhack.getTickCount)
@@ -1740,6 +1821,40 @@ local function track_stall(plan, why, pending)
     save_plan()
 end
 
+-- Dreamfort's list is one line, but its levels do not wait for each other: a single wall
+-- on the surface kept 53 of a fort's 72 dwarves idle and 38 without a bed, above an
+-- apartment level that was dug and empty. While the next step is held and a good part of
+-- the fort has nothing to do, furnish another level: the first later step whose own gate
+-- is open and whose level has had all its earlier steps.
+local AHEAD_FROM_STEP = 10      -- up to /industry2 every step leans on the one before
+local AHEAD_IDLE_SHARE = 0.34
+local AHEAD_EVERY_SEC = 300
+local ahead_last = -AHEAD_EVERY_SEC
+
+function step_ahead(plan)
+    plan.ahead = plan.ahead or {}
+    local held = {}
+    for i = plan.step, #PLAN do
+        local step = PLAN[i]
+        if not plan.ahead[tostring(i)] then
+            if i > plan.step and not held[step.level] and gate_open(step, plan) then return i end
+            held[step.level] = true
+        end
+    end
+    return nil
+end
+
+local function work_ahead(plan, now)
+    if plan.step < AHEAD_FROM_STEP or now - ahead_last < AHEAD_EVERY_SEC then return end
+    if reqscript('antfarm_common').idle_share() < AHEAD_IDLE_SHARE then return end
+    local index = step_ahead(plan)
+    if not index then return end
+    ahead_last = now
+    print(('antfarm_blueprint: step %d is held and a third of the fort is idle; doing step %d meanwhile')
+        :format(plan.step, index))
+    apply_step(index, false, true)
+end
+
 local function auto_tick()
     local plan = load_plan()
     if not plan.auto then
@@ -1772,6 +1887,15 @@ local function auto_tick()
                 -- Guarded: an error in here used to propagate out of auto_tick
                 -- and break the timeout chain, so auto mode stopped for the
                 -- rest of the session without saying anything.
+                -- First of all put back what DF dropped, or the gate opens on a level
+                -- with a room missing.
+                if step.gate == 'dig' and now - redig_last >= REDIG_EVERY_SEC then
+                    redig_last = now
+                    local okd, err = pcall(redesignate, plan, step.gate_levels or {step.level})
+                    if not okd then
+                        dfhack.printerr('antfarm_blueprint: digging again failed: ' .. tostring(err))
+                    end
+                end
                 local safe, open, why, pending = pcall(gate_open, step, plan)
                 if not safe then
                     dfhack.printerr('antfarm_blueprint: gate check failed for step '
@@ -1789,6 +1913,7 @@ local function auto_tick()
                 else
                     local was_stalled = plan.stalled
                     track_stall(plan, why, pending)
+                    pcall(work_ahead, plan, now)
                     -- Remediation had its chance on the last stall; still stuck.
                     if was_stalled and plan.stalled and pending and pending > 0
                             and pending <= GATE_LEFTOVER then

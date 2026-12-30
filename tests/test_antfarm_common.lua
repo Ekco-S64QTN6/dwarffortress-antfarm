@@ -84,5 +84,15 @@ do
     check('a refused order is not reported as placed', env.order_once('WeaveCloth', 4, nil, 'plant') == 0)
 end
 
+do
+    local w = stub.new()
+    local env = stub.load(w, 'game/hack/scripts/antfarm_common.lua')
+    w.dfhack.units.isAdult = function(u) return not u.child end
+    local function dwarf(busy, child) return {citizen = true, child = child, job = {current_job = busy and {} or nil}, flags1 = {}} end
+    check('nobody here, nobody idle', env.idle_share() == 0)
+    w.df.global.world.units.active = {dwarf(true), dwarf(false), dwarf(false), dwarf(true), dwarf(false, true)}
+    check('children at play are not idle hands', env.idle_share() == 0.5, env.idle_share())
+end
+
 print(('\n%d passed, %d failed'):format(pass, fail))
 os.exit(fail == 0 and 0 or 1)

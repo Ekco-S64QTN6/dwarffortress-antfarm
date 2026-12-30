@@ -772,5 +772,64 @@ do
     check('one being carried, or a workshop at work, is left alone', #gone == 1, #gone)
 end
 
+-- 53 of 72 dwarves idle and 38 without a bed, behind one unfinished wall.
+do
+    local w, env = fresh()
+    anchored(w, env)
+    local plan = env.antfarm_plan
+    for _, z in pairs(plan.levels) do
+        if type(z) == 'number' then for x = 90, 104 do w.block_at(x, 96, z) end end
+    end
+    local pending = {surface = true}
+    env.count_pending_builds = function(zs)
+        for _, z in ipairs(zs) do if z == plan.levels.surface and pending.surface then return 1 end end
+        return 0
+    end
+    env.count_pending_digs = function(_, scope) return pending[scope[1] .. '.dig'] and 3 or 0 end
+    plan.step = 13                      -- /surface5, held by a wall on the surface
+    check('another level is furnished meanwhile', env.step_ahead(plan) == 16, env.step_ahead(plan))
+    pending['suites.dig'] = true
+    check('one that is dug', env.step_ahead(plan) == 17, env.step_ahead(plan))
+    w.command_output = setmetatable({}, {__index = function()
+        return 'run successfully completed\n  Buildings designated: 80\n' end})
+    check('it is applied without moving the plan', env.apply_step(17, false, true) and plan.step == 13, plan.step)
+    check('and not twice; the services were next', env.step_ahead(plan) == 18, env.step_ahead(plan))
+    plan.step = 16
+    pending['suites.dig'] = nil
+    env.apply_step(16, false)
+    check('the plan later steps over what is done', plan.step == 18, plan.step)
+    pending.surface = true
+    plan.step, plan.ahead = 13, {}
+    env.count_pending_digs = function() return 3 end
+    check('with nothing else ready it waits', env.step_ahead(plan) == nil or env.step_ahead(plan) > 17, env.step_ahead(plan))
+end
+
+-- Under a brook DF dropped the tiles that joined two halves of the farming level.
+do
+    local w, env = fresh()
+    local M, S, D = w.df.tiletype_material, w.df.tiletype_shape, w.df.tile_dig_designation
+    for x = 55, 145 do for y = 45, 60 do for z = 39, 42 do
+        w.set_tile(x, y, z, M.SOIL, z == 42 and S.FLOOR or S.WALL)
+    end end end
+    local function dig(x, y) return w.block_at(x, y, 40).designation[x % 16][y % 16] end
+    local ran = 0
+    w.dfhack.run_command_silent = function(cmd)
+        ran = ran + 1
+        for x = 98, 102 do dig(x, 50).dig = D.Default end
+        return 'run successfully completed\n  Tiles designated for digging: 5\n', 0
+    end
+    local plan = {anchor = {x = 100, y = 50}, levels = {surface = 42, farming = 40}, step = 7, attempts = {}, warnings = {}}
+    dig(98, 50).dig = D.Default
+    w.set_tile(99, 50, 41, M.RIVER, S.FLOOR, {flow = 7})         -- overhead: damp, not wet
+    w.set_tile(103, 50, 40, M.POOL, S.FLOOR, {flow = 7})         -- beside the last tile
+    check('tiles DF dropped are to be dug again', env.redesignate(plan, {'farming'}) == 3, env.redesignate(plan, {'farming'}))
+    check('also under a river bed', dig(99, 50).dig == D.Default)
+    check('but not where water would come in', dig(102, 50).dig == D.No)
+    check('with nothing missing nothing changes', env.redesignate(plan, {'farming'}) == 0)
+    plan.redug.farming = 1000
+    dig(100, 50).dig = D.No
+    check('a level given up stays given up', env.redesignate(plan, {'farming'}) == 0)
+end
+
 print(('\n%d passed, %d failed'):format(pass, fail))
 os.exit(fail == 0 and 0 or 1)
