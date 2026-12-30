@@ -1,5 +1,5 @@
 -- antfarm_rescue.lua
--- Two things a player notices at a glance and nothing here used to look at.
+-- Three things a player notices at a glance and nothing here used to look at.
 --
 -- 1. A fort in two pieces. Dwarves who cannot walk to the food and drink die beside a
 --    full stockpile, and every count the fort keeps still looks healthy. This compares
@@ -8,11 +8,15 @@
 -- 2. Goods nobody claimed. What a wrecked merchant wagon or a beaten enemy leaves
 --    behind is forbidden by DF until somebody claims it. In a fort whose picks were all
 --    on the wrong side of a missing staircase, three more lay forbidden in the grass.
+-- 3. A fight between citizens that never ends. DF keeps a brawl that turned lethal open
+--    for as long as both sides live, and whoever is in it runs from the other side and
+--    neither eats nor drinks. Nineteen dwarves ran for two months, and died of thirst.
 --
 -- Runs from antfarm_server. By hand:
 --   antfarm_rescue           show the pieces the fort is in
 --   antfarm_rescue rejoin    reconnect them now
 --   antfarm_rescue claim     claim abandoned goods now
+--   antfarm_rescue peace     end the fights between citizens now
 
 --@module = true
 
@@ -158,6 +162,77 @@ function claim_abandoned()
 end
 
 -- ---------------------------------------------------------------- --
+-- fights without an end                                            --
+-- ---------------------------------------------------------------- --
+
+local DAY = 1200
+local FEUD_TICKS = 2 * DAY       -- a tavern brawl is over in hours
+local DEADLY_TICKS = DAY // 2    -- but a captain in a tantrum kills five in a day
+local FEUD_EVERY_SEC = 5
+
+-- Somebody the others are right to fight or to run from.
+local function dangerous(u)
+    if u.mood == df.mood_type.Berserk then return true end
+    for _, name in ipairs({'isCrazed', 'isOpposedToLife', 'isUndead', 'isInvader'}) do
+        local test = dfhack.units[name]
+        local ok, yes = pcall(function() return test and test(u) end)
+        if ok and yes then return true end
+    end
+    return false
+end
+
+-- Between citizens: on both sides there is one. The fort's turkeys may join in.
+local function between_citizens(event, citizen)
+    local sides = 0
+    for _, side in ipairs(event.sides) do
+        local living = 0
+        for _, id in ipairs(side.unit_ids) do
+            local u = df.unit.find(id)
+            if u and not dfhack.units.isDead(u) then
+                if dangerous(u) then return false end
+                if citizen[id] then living = living + 1
+                elseif not (u.civ_id == df.global.ui.civ_id and dfhack.units.isTame(u)) then return false end
+            end
+        end
+        if living > 0 then sides = sides + 1 end
+    end
+    return sides >= 2
+end
+
+-- `at_once` skips the waiting time, for an operator at the console.
+function end_feuds(at_once)
+    local citizen = {}
+    for _, u in ipairs(common.citizens()) do citizen[u.id] = true end
+    local today = df.global.cur_year * 403200 + df.global.cur_year_tick
+    local before, seen, ended = antfarm_rescue_state.feuds or {}, {}, 0
+    for _, act in ipairs(df.global.world.activities.all) do
+        if act.type == df.activity_entry_type.Conflict then
+            for _, e in ipairs(act.events) do
+                local level = -1
+                if e:getType() == df.activity_event_type.Conflict and not e.flags.dismissed then
+                    for _, side in ipairs(e.sides) do
+                        for _, foe in ipairs(side.enemies) do level = math.max(level, foe.conflict_level) end
+                    end
+                end
+                if level >= df.conflict_level.Brawl and between_citizens(e, citizen) then
+                    local key = act.id .. ':' .. e.event_id
+                    seen[key] = before[key] or today
+                    local limit = level >= df.conflict_level.Lethal and DEADLY_TICKS or FEUD_TICKS
+                    if at_once or today - seen[key] >= limit then
+                        e.flags.dismissed = true
+                        seen[key] = nil
+                        ended = ended + 1
+                    end
+                end
+            end
+        end
+    end
+    antfarm_rescue_state.feuds = seen
+    if ended > 0 then note(('ended %d fight(s) between citizens that would not stop'):format(ended)) end
+    return ended
+end
+
+-- ---------------------------------------------------------------- --
 -- tick / report                                                    --
 -- ---------------------------------------------------------------- --
 
@@ -168,6 +243,11 @@ function tick()
     if not dfhack.isMapLoaded() then return end
     local st = antfarm_rescue_state
     local now = (dfhack.getTickCount() or 0) / 1000
+    if now - (st.last_feud or -FEUD_EVERY_SEC) >= FEUD_EVERY_SEC then
+        st.last_feud = now
+        local ok, err = pcall(end_feuds)
+        if not ok then dfhack.printerr('antfarm_rescue: looking at the fights failed: ' .. tostring(err)) end
+    end
     if now - st.last_run < RUN_INTERVAL_SEC then return end
     st.last_run = now
 
@@ -206,6 +286,8 @@ local args = {...}
 if args[1] == 'rejoin' then
     local ok, what = rejoin()
     print('antfarm_rescue: ' .. (ok and 'digging ' or '') .. tostring(what))
+elseif args[1] == 'peace' then
+    print(('antfarm_rescue: ended %d fight(s)'):format(end_feuds(true)))
 elseif args[1] == 'claim' then
     print(('antfarm_rescue: claimed %d item(s)'):format(claim_abandoned()))
 else

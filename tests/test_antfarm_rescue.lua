@@ -126,5 +126,44 @@ do
     check('nobody is sent for loot while an enemy is about', pick.flags.forbid)
 end
 
+-- A brawl turned lethal: fourteen against five, and nobody dared to go and drink.
+do
+    local w = world()
+    w.df.activity_entry_type, w.df.activity_event_type = {Conflict = 7}, {Conflict = 3}
+    w.df.conflict_level = {Encounter = 0, Horseplay = 1, Training = 2, Brawl = 3, Nonlethal = 4, Lethal = 5}
+    w.df.mood_type = {Berserk = 7}
+    local a, b, c = w.add_citizen(1, 1, 1, 9), w.add_citizen(2, 1, 1, 9), w.add_citizen(3, 1, 1, 9)
+    local units = {[1] = a, [2] = b, [3] = c, [90] = {id = 90, mood = -1, flags1 = {}, civ_id = 5},
+                   [70] = {id = 70, mood = -1, flags1 = {}, civ_id = 1, tame = true}}
+    w.df.global.ui = w.df.global.ui or {}
+    w.df.global.ui.civ_id = 1
+    w.dfhack.units.isTame = function(u) return u.tame or false end
+    w.df.unit = {find = function(id) return units[id] end}
+    w.dfhack.units.isDead = function(u) return u.dead or false end
+    w.df.global.cur_year, w.df.global.cur_year_tick = 27, 1000
+    local acts = {}
+    w.df.global.world.activities = {all = acts}
+    local function fight(id, level, one, two)
+        local e = {event_id = 0, flags = {dismissed = false}, getType = function() return 3 end,
+                   sides = {{unit_ids = one, enemies = {{conflict_level = level}}},
+                            {unit_ids = two, enemies = {{conflict_level = level}}}}}
+        table.insert(acts, {id = id, type = 7, events = {e}})
+        return e
+    end
+    local feud, play, raid = fight(1, 5, {1, 2, 70}, {3}), fight(2, 2, {1}, {2}), fight(3, 5, {1}, {90})
+    local env = stub.load(w, SCRIPT)
+    check('a fresh fight is left to end by itself', env.end_feuds() == 0 and not feud.flags.dismissed)
+    w.df.global.cur_year_tick = 1700
+    check('a deadly one is ended the same day, whatever animals are in it', env.end_feuds() == 1 and feud.flags.dismissed)
+    check('sparring and a fight with an outsider are not', not play.flags.dismissed and not raid.flags.dismissed)
+    local mad = fight(4, 5, {1}, {2})
+    b.mood = 7
+    env.end_feuds(); w.df.global.cur_year_tick = 9000
+    check('nor is one against a berserk dwarf', env.end_feuds() == 0 and not mad.flags.dismissed)
+    b.mood = -1; b.dead = true
+    env.end_feuds(); w.df.global.cur_year_tick = 14000
+    check('nor one whose other side is dead', env.end_feuds() == 0)
+end
+
 print(('\n%d passed, %d failed'):format(pass, fail))
 os.exit(fail == 0 and 0 or 1)
