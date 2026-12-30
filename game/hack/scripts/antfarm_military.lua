@@ -36,14 +36,7 @@ local function fort_entity()
     return ok and ent or nil
 end
 
-local function citizens()
-    local out = {}
-    for _, u in ipairs(df.global.world.units.active) do
-        local ok, is = pcall(dfhack.units.isCitizen, u)
-        if ok and is then table.insert(out, u) end
-    end
-    return out
-end
+local citizens = reqscript('antfarm_common').citizens
 
 -- Who may be drafted. df-ai excludes children, babies and any dwarf in a mood;
 -- conscripting a moody dwarf loses both the artifact and the dwarf.
