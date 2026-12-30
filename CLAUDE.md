@@ -207,7 +207,7 @@ what a fort needs and the priority-order problem that is still open.
 
 ### The guided build (`antfarm_blueprint.lua`)
 
-A 22-step state machine over DFHack's Dreamfort blueprints, persisted to `game/antfarm_plan.json`.
+A 24-step state machine over DFHack's Dreamfort blueprints, persisted to `game/antfarm_plan.json`.
 Each step declares a gate (`dig` / `build` / `none`) scoped **to its own level, not the whole fort** —
 gating on the whole excavation starved a live fort of booze (AGENTS.md 6.9). Dreamfort's underground
 levels are not independently placeable; only surface, farming and industry are free choices.

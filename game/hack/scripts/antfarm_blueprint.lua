@@ -144,6 +144,12 @@ local PLAN = {
      note = 'seasonal fertilisation (needs a potash stock)'},
     {bp = '/services4',    level = 'services', gate = 'build', orders = true,
      note = 'jail and decorative furniture'},
+    -- Last in the list so that a saved step number keeps its meaning. `free`: it only
+    -- names rooms, so it is done as soon as the guildhall level has them.
+    {bp = '/guildhall4',   level = 'guildhall', gate = 'dig',  orders = false, free = true,
+     note = 'declare a temple and a library'},
+    {bp = '/guildhall3',   level = 'guildhall', gate = 'build', orders = true,
+     note = 'furnish the temples, library and guildhalls'},
 }
 
 -- Orders libraries worth importing once the fort has the dwarves to use them.
@@ -1253,6 +1259,12 @@ function apply_step(index, force, ahead)
     print(('antfarm_blueprint: step %d/%d  %s (%s level) -- %s')
         :format(index, #PLAN, step.bp, step.level, step.note))
 
+    -- Only a meeting area can become a location.
+    if step.bp == '/guildhall4' then
+        local okh, err = pcall(function() reqscript('antfarm_locations').open_halls() end)
+        if not okh then dfhack.printerr('antfarm_blueprint: guildhall rooms: ' .. tostring(err)) end
+    end
+
     -- /central_stairs lays two levels per application; repeat it from just
     -- below the surface all the way down to the industry level so every level
     -- in between is joined. Overlapping the farming level's own stairs is
@@ -1870,13 +1882,16 @@ local AHEAD_IDLE_SHARE = 0.34
 local AHEAD_EVERY_SEC = 300
 local ahead_last = -AHEAD_EVERY_SEC
 
-function step_ahead(plan)
+function step_ahead(plan, only_free)
     plan.ahead = plan.ahead or {}
     local held = {}
     for i = plan.step, #PLAN do
         local step = PLAN[i]
         if not plan.ahead[tostring(i)] then
-            if i > plan.step and not held[step.level] and gate_open(step, plan) then return i end
+            if i > plan.step and not held[step.level] and (step.free or not only_free)
+                    and gate_open(step, plan) then
+                return i
+            end
             held[step.level] = true
         end
     end
@@ -1885,12 +1900,10 @@ end
 
 local function work_ahead(plan, now)
     if plan.step < AHEAD_FROM_STEP or now - ahead_last < AHEAD_EVERY_SEC then return end
-    if reqscript('antfarm_common').idle_share() < AHEAD_IDLE_SHARE then return end
-    local index = step_ahead(plan)
+    local index = step_ahead(plan, reqscript('antfarm_common').idle_share() < AHEAD_IDLE_SHARE)
     if not index then return end
     ahead_last = now
-    print(('antfarm_blueprint: step %d is held and a third of the fort is idle; doing step %d meanwhile')
-        :format(plan.step, index))
+    print(('antfarm_blueprint: step %d is held; doing step %d meanwhile'):format(plan.step, index))
     apply_step(index, false, true)
 end
 

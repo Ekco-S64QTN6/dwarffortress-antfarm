@@ -159,7 +159,7 @@ antfarm_blueprint here       # anchor the fort here
 antfarm_blueprint auto on    # build it
 ```
 
-Twenty-two steps take it from bare embark to a fort with a trap-corridor
+Twenty-four steps take it from bare embark to a fort with a trap-corridor
 entrance, farms, workshops, a hospital, tavern, guildhalls and apartments —
 furnished, stockpiled and with rooms assigned. Manager orders are queued
 automatically and the orders libraries are imported as the fort matures.

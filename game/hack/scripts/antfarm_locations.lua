@@ -45,6 +45,30 @@ local function is_meeting(zone)
     return ok and v and true or false
 end
 
+-- Dreamfort's guildhall level is eight rooms, each a meeting area so that it can become
+-- a temple, a library or a guildhall: DF offers `l: Assign location` for nothing else.
+-- They were retired along with the wagon's, and no fort ever had a temple.
+function is_hall(zone)
+    if (zone.location_id or -1) >= 0 then return true end
+    local ok, sum = pcall(function() return reqscript('antfarm_blueprint').plan_summary() end)
+    local z = ok and sum and sum.levels and sum.levels.guildhall
+    return z ~= nil and zone.z == z
+end
+
+-- Give those rooms their meeting flag back. Returns how many had lost it.
+local HALL_SIDE = 7
+function open_halls()
+    local n = 0
+    for _, zone in ipairs(civzones()) do
+        if not is_meeting(zone) and zone.zone_flags.active and is_hall(zone)
+                and zone.x2 - zone.x1 + 1 >= HALL_SIDE and zone.y2 - zone.y1 + 1 >= HALL_SIDE then
+            zone.zone_flags.meeting_area = true
+            n = n + 1
+        end
+    end
+    return n
+end
+
 function meeting_areas()
     local out = {}
     for _, z in ipairs(civzones()) do
@@ -284,12 +308,12 @@ function ensure_meeting_hall()
         made = bld
     end
 
-    -- Retire every meeting area that is not the dining room. The zone itself is
+    -- Retire every meeting area that is not the dining room or a guildhall room. The zone itself is
     -- left in place (it is usually also a pasture, and deleting it would unpen
     -- the fort's animals) -- only the meeting_area flag is cleared.
     local retired = 0
     for _, z in ipairs(meeting_areas()) do
-        if z.z ~= area.z then
+        if z.z ~= area.z and not is_hall(z) then
             local ok = pcall(function() z.zone_flags.meeting_area = false end)
             if ok then retired = retired + 1 end
         end
@@ -555,7 +579,7 @@ function tick()
     local area = dining_area()
     if area then
         for _, z in ipairs(meeting_areas()) do
-            if z.z ~= area.z then surface_meeting = true end
+            if z.z ~= area.z and not is_hall(z) then surface_meeting = true end
         end
         if surface_meeting then
             local ok, msg = ensure_meeting_hall()

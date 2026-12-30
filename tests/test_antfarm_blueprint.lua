@@ -861,6 +861,10 @@ do
         return 'run successfully completed\n  Buildings designated: 80\n' end})
     check('it is applied without moving the plan', env.apply_step(17, false, true) and plan.step == 13, plan.step)
     check('and not twice; the services were next', env.step_ahead(plan) == 18, env.step_ahead(plan))
+    check('naming a temple needs no idle hands, but its rooms first', env.step_ahead(plan, true) == nil)
+    plan.ahead['19'] = true
+    check('and then goes first', env.step_ahead(plan, true) == 23, env.step_ahead(plan, true))
+    plan.ahead['19'] = nil
     plan.step = 16
     pending['suites.dig'] = nil
     env.apply_step(16, false)

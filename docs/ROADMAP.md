@@ -21,6 +21,9 @@ seen in a running fort and is now handled there without help.
 | **None of Dreamfort's quantum stockpiles worked**: a player assigns their minecarts by hand. Workshops clogged with finished goods, 33 of 37 dwarves idle | `antfarm_blueprint` puts a free minecart on every route without one; idle fell to under 5 within days |
 | Not one usable log in the first summer, with 1,600 trees standing: nobody marks a tree after the building site is cleared, and `autochop` reads its switch only when a map loads | `antfarm_sustenance` marks the nearest reachable trees outside the fort when logs run low |
 | Two mason's workshops for 200 doors, tables and coffins | Another one goes up while stone work piles up and hands are idle |
+| Dwarf Fortress crashed when a build stood still for 15 minutes: the clean-up freed each job of the list it was walking, and would have thrown away every door waiting for a mason | The sites stay, and after a second full wait the plan goes on; `cancel_stuck` collects first |
+| A fort at step 15 stood at step 1 with no anchor after a restart: asked on the loading screen, the bot took the fort's name off its plan and then threw it out as a stranger's | Without a map nothing is kept; changing forts reads the plan in that save |
+| No fort ever had a temple: the guildhall rooms lost their meeting flag together with the field around the wagon, and only a meeting area can become one | The rooms keep it; two last steps, `/guildhall4` and `/guildhall3`, name and furnish a temple and a library |
 | No animal was ever put on a pasture or a nest box: grazers starved, no wool, no eggs, and `autonestbox` needs one animal assigned before it does anything | `antfarm_locations` puts grazers out to grass, and shows `autonestbox` how with the first hen if there is no grazer |
 | One weaver, one mason and one carpenter for 64 dwarves | Trades follow the population and the number of workshops with work waiting |
 | One builder for 140 walls while a third of the fort was idle | Builders follow the number of waiting walls; the next step whose gate is open goes first |
@@ -270,7 +273,7 @@ serves them), cloth/thread, and logs.
 Gap #9. `justice.lua` was downloaded but is **not wired into anything** — no
 antfarm module, no verb, no tick. The sheriff and captain of the guard are now
 appointed, but nothing reads the justice tab, interviews anyone, or convicts.
-There is also still no jail: Dreamfort builds one at step 22 of 22, and the fort
+There is also still no jail: Dreamfort builds one at step 22 of 24, and the fort
 is stalled at 11.
 
 Note the trap recorded in AUTOMATION-GAPS §9(d): many "crimes" in an unattended
@@ -286,17 +289,14 @@ the hard part is done, but nothing designates a tunnel to any of it. All the
 fort's ore lies outside the Dreamfort footprint and mostly far below it —
 tetrahedrite runs to z=1, the fort bottoms out around z=52.
 
-### 3.5. Temples, taverns, libraries and guildhalls
+### 3.5. Dedicated temples, guildhalls and petitions
 
-Gap #6, partially done. The meeting hall is placed and the deity census works
-(Lorbam 35 worshippers, Arzes 22, Kesh 20 — three deities clear the threshold for
-dedicated temples). But creating an actual **location** means building an
-`abstract_building` and binding it to the civzone, which is not implemented.
+Every fort gets a tavern, one temple for all gods and a library, through Dreamfort's own
+`/guildhall4`. Not done: a temple of their own for the larger faiths (the deity census in
+`antfarm_locations deities` lists them) and a guildhall for a guild that asks.
 
-Consequence: `antfarm_ui.lua` still **declines every temple and guildhall
-petition** (the `OPTION2` path), because there is no room planner to satisfy them.
-That decline is deliberate and correct while this is missing — but it should be
-flipped as soon as locations exist.
+Consequence: `antfarm_ui.lua` still **declines every temple and guildhall petition** (the
+`OPTION2` path). Six of the eight guildhall rooms are free for them.
 
 ### 3.6. Fenced pasture
 
@@ -313,7 +313,7 @@ the difference between a fort that does not die and a fort that is played well.
 
 ### 3.6b. Priority order
 
-Knowing what a fort needs is not knowing when. Dreamfort's 22 steps are a curated
+Knowing what a fort needs is not knowing when. Dreamfort's 24 steps are a curated
 build order, but it assumes a player who notices the fort has no booze at step 7
 and fixes it by hand. The rule now followed is **survival items are never gated** —
 see `FORT-CHECKLIST.md` §3 — but that is a rule of thumb, not a schedule. Matching

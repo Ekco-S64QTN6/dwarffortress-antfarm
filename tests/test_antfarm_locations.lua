@@ -91,5 +91,28 @@ do
     check('one is enough', env.fill_pastures() == 0 and #nest.assigned_units == 1)
 end
 
+-- Eight guildhall rooms lost their meeting flag together with the field around the wagon.
+do
+    local w = world()
+    w.scripts = {antfarm_blueprint = {plan_summary = function() return {levels = {guildhall = 9, surface = 20}} end}}
+    local room, closet, off, field = w.zone(1, 80, 80, 88, 88), w.zone(2, 1, 1, 2, 2), w.zone(3, 60, 60, 68, 68), w.zone(4, 5, 5, 30, 30)
+    off.zone_flags.active, field.z = false, 20
+    local env = stub.load(w, SCRIPT)
+    check('a guildhall room gets its meeting flag back', env.open_halls() == 1 and room.zone_flags.meeting_area == true)
+    check('no closet, no zone switched off, no field', not closet.zone_flags.meeting_area
+          and not off.zone_flags.meeting_area and not field.zone_flags.meeting_area)
+    check('once', env.open_halls() == 0)
+
+    local hall = w.zone(5, 40, 40, 60, 60)
+    hall.z, hall.zone_flags.meeting_area, field.zone_flags.meeting_area = 7, true, true
+    local temple = w.zone(6, 40, 70, 50, 80)
+    temple.z, temple.location_id, temple.zone_flags.meeting_area = 8, 2, true
+    env.dining_area = function() return {x1 = 42, y1 = 42, x2 = 50, y2 = 50, z = 7} end
+    env.ensure_meeting_hall()
+    check('the wagon\'s field is retired', field.zone_flags.meeting_area == false)
+    check('guildhall rooms and named places are not', room.zone_flags.meeting_area and temple.zone_flags.meeting_area
+          and hall.zone_flags.meeting_area)
+end
+
 print(('\n%d passed, %d failed'):format(pass, fail))
 os.exit(fail == 0 and 0 or 1)

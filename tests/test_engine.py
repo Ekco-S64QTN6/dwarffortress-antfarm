@@ -59,7 +59,7 @@ class DreamfortCatalogue(unittest.TestCase):
             r"\bbp\s*=\s*['\"](/[^'\"]+)['\"]",
             plan.group(1),
         )
-        self.assertEqual(len(steps), 22, "update the expected Dreamfort plan size deliberately")
+        self.assertEqual(len(steps), 24, "update the expected Dreamfort plan size deliberately")
         self.assertEqual(len(steps), len(set(steps)), "build plan contains duplicate labels")
 
         # Quickfort labels belong to different categories (#meta, #config,

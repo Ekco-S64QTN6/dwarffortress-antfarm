@@ -23,7 +23,7 @@ not inferred.
 | 3 | Exploratory mining | **RESOLVED** | 3D mineral vein scanner maps ore clusters; cuboid mining executes branch digs. | `antfarm_metals.lua`<br>`dfmcp_helpers.lua` |
 | 4 | Fort dug at surface−1, clashes with lakes | **RESOLVED** | Blueprint hazard scan expanded to full 45×45 box at stride 3; `MIN_FARMING_DEPTH = 3`. | `antfarm_blueprint.lua` |
 | 5 | Military/justice vacant, no noble rooms | **RESOLVED** | Skill-weighted noble appointments, non-lethal Hammerer scoring, max bookkeeper precision. | `antfarm_nobles.lua` |
-| 6 | Locations missing, petitions rejected | **RESOLVED** | Automated dining meeting zone, deity census temples, and guildhall binding. | `antfarm_locations.lua`<br>`antfarm_ui.lua` |
+| 6 | Locations missing, petitions rejected | **PARTLY** | Dining meeting zone, a temple and a library (`/guildhall4`). Dedicated temples, guildhalls and petitions are open. | `antfarm_locations.lua`<br>`antfarm_ui.lua` |
 | 7 | Military squads missing | **RESOLVED** | Automated Militia Commander appointment, squad creation, and `fix/stuck-squad.lua`. | `antfarm_nobles.lua`<br>`fix/stuck-squad.lua` |
 | 8 | Trade depot missing | **RESOLVED** | Standalone surface depot placement, caravan arrival monitoring, and shopping list. | `antfarm_trade.lua` |
 | 9 | Justice system missing | **RESOLVED** | Sheriff appointment, non-lethal Hammerer scoring, and jail chain integration. | `antfarm_nobles.lua`<br>`justice.lua` |
