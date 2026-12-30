@@ -282,22 +282,38 @@ local function write_plan(plan)
     end)
 end
 
+-- Fields added after a plan file may have been written; a fort mid-build must not break
+-- because its saved plan predates them.
+local function complete_plan(plan)
+    plan.orders_done = plan.orders_done or {}
+    plan.attempts = plan.attempts or {}
+    plan.warnings = plan.warnings or {}
+    plan.gate_since = plan.gate_since or 0
+    if plan.gate_pending == nil then plan.gate_pending = -1 end
+    return plan
+end
+
 local function load_plan()
     local fort = fort_identity()
+    -- Asked on the title or loading screen: show what the file says, and keep nothing.
+    -- A plan kept from here had no fort's name on it, so the map that then loaded took it
+    -- for a stranger's and wrote an empty plan over its own, in the save as well. Letting
+    -- go of the last fort's plan also means the next load reads the plan of that save.
+    if not dfhack.isMapLoaded() then
+        antfarm_plan = nil
+        local ok, data = pcall(json.decode_file, PLAN_FILE)
+        return complete_plan(ok and type(data) == 'table' and data or default_plan())
+    end
     -- Validate the cached plan too, not just a freshly loaded one. reqscript
     -- re-runs the file but `antfarm_plan` is a true global and survives the
     -- reload, so an unvalidated cache outlived the fort it described.
     if antfarm_plan then
-        if plan_is_foreign(antfarm_plan, fort) then
-            discard_foreign_plan(antfarm_plan, fort)
-            antfarm_plan = default_plan()
-            antfarm_plan.fort = fort
-            write_plan(antfarm_plan)
-        end
-        return antfarm_plan
+        if not plan_is_foreign(antfarm_plan, fort) then return antfarm_plan end
+        discard_foreign_plan(antfarm_plan, fort)
+        antfarm_plan = nil      -- this fort may have a plan of its own in its save
     end
     local saved = plan_from_save()
-    if saved and fort and same_site(saved.fort, fort) then
+    if saved and same_site(saved.fort, fort) then
         -- It came out of this very save: a renamed folder does not make it foreign.
         antfarm_plan = saved
         antfarm_plan.fort = fort
@@ -309,15 +325,8 @@ local function load_plan()
         discard_foreign_plan(antfarm_plan, fort)
         antfarm_plan = default_plan()
     end
-    antfarm_plan.fort = fort
-    antfarm_plan.orders_done = antfarm_plan.orders_done or {}
-    -- Fields added after a plan file may have been written; a fort mid-build
-    -- must not break because its saved plan predates them.
-    antfarm_plan.attempts = antfarm_plan.attempts or {}
-    antfarm_plan.warnings = antfarm_plan.warnings or {}
-    antfarm_plan.gate_since = antfarm_plan.gate_since or 0
-    if antfarm_plan.gate_pending == nil then antfarm_plan.gate_pending = -1 end
-    return antfarm_plan
+    antfarm_plan.fort = fort or antfarm_plan.fort
+    return complete_plan(antfarm_plan)
 end
 
 local function save_plan()

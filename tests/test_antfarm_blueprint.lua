@@ -687,6 +687,26 @@ do
     founded(w, 'region1', 41)
     again = stub.load(w, BP)
     check('a second fort in the same world does not inherit it', again.plan_summary() == nil)
+
+    -- The dashboard asks while the save is still loading. That took the fort's name off
+    -- the plan, and the map that came up threw it out as a stranger's, in the save too.
+    founded(w, 'region1', 40)
+    w.persistent = stub.copy(saved)
+    env.antfarm_plan.step = 5
+    w.files['antfarm_plan.json'] = stub.copy(env.antfarm_plan)
+    again = stub.load(w, BP)
+    again.antfarm_plan = nil
+    local loaded, site = w.dfhack.isMapLoaded, w.df.global.world.world_data
+    w.dfhack.isMapLoaded = function() return false end
+    w.df.global.world.world_data = nil
+    again.plan_summary(); again.progress()
+    w.dfhack.isMapLoaded, w.df.global.world.world_data = loaded, site
+    check('a question on the loading screen does no harm', again.plan_summary() and again.plan_summary().step == 5)
+    check('nor in the save', w.persistent['antfarm/plan'].value ~= nil and again.antfarm_plan.anchor ~= nil)
+
+    -- Another fort is loaded in the same session: its own plan is in its own save.
+    again.antfarm_plan = {step = 9, anchor = {x = 1, y = 1}, fort = 'region7/3/1,1/Elsewhere', attempts = {}, warnings = {}}
+    check('changing forts brings up that fort\'s own plan', again.plan_summary() and again.plan_summary().step == 5)
 end
 
 -- ---------------------------------------------------------------- --
