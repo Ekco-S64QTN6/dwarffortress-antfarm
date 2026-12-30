@@ -372,6 +372,53 @@ do
     check('and it is recorded', warned:find('moved on', 1, true) ~= nil, warned)
 end
 
+-- 60 doors waiting for two masons. The clean-up freed the list node it stood on (the game
+-- crashed), and without that it would have thrown away every door in the fort.
+do
+    local w, env = fresh()
+    anchored(w, env)
+    local levels = env.antfarm_plan.levels
+    env.antfarm_plan.step, env.antfarm_plan.attempts, env.antfarm_plan.last_run = 11, {}, 0
+    local job_type = w.df.job_type.ConstructBuilding
+    env.ensure_entrance = function() return 0 end
+    w.job_list = {}
+    for i = 1, 60 do
+        for _, z in pairs(levels) do
+            table.insert(w.job_list, {id = i, job_type = job_type, flags = {suspend = true}, pos = {x = 60 + i, y = 60, z = z}})
+        end
+    end
+    local all, removed = #w.job_list, 0
+    w.dfhack.job = w.dfhack.job or {}
+    w.dfhack.job.getHolder = function(job) job.site = job.site or {flags = {exists = false}, job = job}; return job.site end
+    w.dfhack.job.removeJob = function() removed = removed + 1 end
+    w.dfhack.buildings.deconstruct = function(site)
+        removed = removed + 1
+        for i, job in ipairs(w.job_list) do if job == site.job then table.remove(w.job_list, i) break end end
+    end
+    local pending
+    w.dfhack.timeout = function(_, _, fn) pending = fn; return 1 end
+    local real_time, clock = os.time, 1000000
+    os.time = function() return clock end
+    env.set_auto(true)
+    local function poll(n)
+        for _ = 1, n do
+            w.advance(10000)
+            clock = clock + 10
+            local fn = pending
+            pending = nil
+            if fn then fn() end
+        end
+    end
+    poll(100)
+    check('a wait for furniture first gets its full time', env.progress().step == 11, env.progress().step)
+    poll(100)
+    os.time = real_time
+    check('then the plan goes on', env.progress().step > 11, env.progress().step)
+    check('and every site stays for the masons', removed == 0 and #w.job_list == all, removed)
+    env.cancel_suspended_builds()
+    check('the operator can still clear them, all in one go', #w.job_list == 0 and removed == all, #w.job_list)
+end
+
 -- The opening must not be paced. A live embark spent four real minutes getting to
 -- /surface2 with five of seven dwarves idle, because every step waited 60 seconds
 -- behind the last whether or not it had anything to wait for.

@@ -1587,25 +1587,32 @@ function unstick(levels)
     return cleared
 end
 
--- Cancel suspended construction jobs that are blocking the build gate.
--- Removes uncompletable jobs and deconstructs any unbuilt building hulls.
+-- Cancel every suspended construction job and take away its unbuilt site. Only for the
+-- operator (`antfarm_blueprint cancel_stuck`): most of them are doors and coffins that wait
+-- for a mason, and nothing lays them out again.
 function cancel_suspended_builds(zs)
     if not dfhack.isMapLoaded() then return 0 end
     local plan = load_plan()
     zs = zs or (plan.levels and fort_zlevels(plan.levels))
-    local count = 0
+    -- Collect first. Removing a job frees the list node the loop stands on, and the next
+    -- step then reads freed memory: that took the whole game down.
+    local suspended = {}
     for _, job in utils.listpairs(df.global.world.jobs.list) do
         if job and job.job_type == df.job_type.ConstructBuilding and job.flags and job.flags.suspend then
             local ok, z = pcall(function() return job.pos.z end)
-            if not zs or (ok and z and zs[z]) then
-                local bld = dfhack.buildings.findAtTile(job.pos)
-                pcall(dfhack.job.removeJob, job)
-                if bld and not bld.flags.exists then
-                    pcall(dfhack.buildings.deconstruct, bld)
-                end
-                count = count + 1
-            end
+            if not zs or (ok and z and zs[z]) then table.insert(suspended, job) end
         end
+    end
+    local count = 0
+    for _, job in ipairs(suspended) do
+        local bld = dfhack.job.getHolder(job)
+        -- Taking the site away takes its job with it.
+        if bld and not bld.flags.exists then
+            pcall(dfhack.buildings.deconstruct, bld)
+        else
+            pcall(dfhack.job.removeJob, job)
+        end
+        count = count + 1
     end
     if count > 0 then
         print(('antfarm_blueprint: cancelled %d suspended construction job(s).'):format(count))
@@ -1751,14 +1758,6 @@ local function remediate(plan, reason)
             return ('dropped %d sealed designation(s)'):format(sealed)
         end
     end
-    -- If stalled on construction jobs for > 15 minutes and unsuspend failed, cancel unbuildable suspended jobs
-    local now = os.time()
-    if plan.stalled and plan.gate_since and (now - plan.gate_since > 900) then
-        local cancelled = cancel_suspended_builds()
-        if cancelled > 0 then
-            return ('cancelled %d unbuildable suspended construction job(s)'):format(cancelled)
-        end
-    end
     return 'unsuspended constructions, unforbid items, and re-prioritised digging'
 end
 
@@ -1832,6 +1831,7 @@ local function track_stall(plan, why, pending)
     if plan.gate_since == 0 or plan.gate_pending < 0 or pending < plan.gate_pending then
         plan.gate_since = now
         plan.gate_pending = pending
+        plan.stalls = 0
         plan.stalled = false
         plan.stall_reason = nil
         save_plan()
@@ -1841,6 +1841,7 @@ local function track_stall(plan, why, pending)
     if now - plan.gate_since < limit then return end
 
     plan.stalled = true
+    plan.stalls = (plan.stalls or 0) + 1
     local did = remediate(plan, why)
     plan.stall_reason = ('%s -- no progress for %dm; %s')
         :format(why, math.floor((now - plan.gate_since) / 60), did)
@@ -1949,8 +1950,11 @@ local function auto_tick()
                     track_stall(plan, why, pending)
                     pcall(work_ahead, plan, now)
                     -- Remediation had its chance on the last stall; still stuck.
+                    -- A big leftover of furniture waits for the workshops, and keeps its
+                    -- sites; a big leftover of digging is a missing level.
                     if was_stalled and plan.stalled and pending and pending > 0
-                            and pending <= GATE_LEFTOVER then
+                            and (pending <= GATE_LEFTOVER or (plan.stalls or 0) >= 2
+                                 and tostring(why):find('construction job', 1, true)) then
                         record_warning(plan, step, plan.step,
                             ('moved on with %s'):format(tostring(why)))
                         plan.gate_since, plan.gate_pending = 0, -1
