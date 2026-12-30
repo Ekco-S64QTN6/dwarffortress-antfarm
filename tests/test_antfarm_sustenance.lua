@@ -19,7 +19,7 @@ local function fresh(command_result)
     local w = stub.new()
     w.df.item_type = {WEAPON = 1, TOOL = 2, DRINK = 3, PLANT = 4, SEEDS = 5}
     w.df.building_type = {Civzone = 1, Workshop = 2}
-    w.df.workshop_type = {Still = 1, Kitchen = 2, Farmers = 3}
+    w.df.workshop_type = {Still = 1, Kitchen = 2, Farmers = 3, Loom = 4}
     w.df.civzone_type = {ActivityZone = 1}
     w.df.global.world.items = {all = {}}
     w.df.global.world.buildings = {all = {}}
@@ -70,6 +70,10 @@ do
     for i = 8, 64 do table.insert(citizens, {id = i}) end
     env.tune_labour()
     check('sixty-four need more than one weaver', weavers() == '4', weavers())
+    local all = w.df.global.world.buildings.all
+    for _ = 1, 11 do table.insert(all, {type = w.df.workshop_type.Loom, jobs = {[0] = {}, {}}, getType = function() return w.df.building_type.Workshop end}) end
+    env.tune_labour()
+    check('a busy workshop gets its own, up to an eighth of the fort', weavers() == '8', weavers())
 end
 
 -- The surface stairs: workshops placed before them cut the fort in half.

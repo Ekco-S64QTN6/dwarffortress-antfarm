@@ -556,17 +556,32 @@ end
 
 -- autolabor keeps one dwarf per trade and adds more only while hands are idle. In a busy
 -- fort of 64 the one weaver was putting up the roof while 19 wounded waited for cloth, and
--- both masons lay in the hospital.
-local TRADES = {'MASON', 'CARPENTER', 'WEAVER', 'BREWER', 'COOK'}
+-- both masons lay in the hospital. A workshop with work waiting gets a dwarf of its own,
+-- up to an eighth of the fort: 500 tables, doors and coffins had one mason for four shops.
+local TRADES = {{'MASON', 'Masons'}, {'CARPENTER', 'Carpenters'}, {'WEAVER', 'Loom'},
+                {'BREWER', 'Still'}, {'COOK', 'Kitchen'}}
 local HEADS_PER_TRADESMAN = 20
+
+local function busy_shops()
+    local n = {}
+    for _, b in ipairs(df.global.world.buildings.all) do
+        if b:getType() == df.building_type.Workshop and #b.jobs > 0 then
+            n[b.type] = (n[b.type] or 0) + 1
+        end
+    end
+    return n
+end
 
 function tune_labour()
     local notes = {}
     local pop = #citizens()
     local tradesmen = math.max(1, math.ceil(pop / HEADS_PER_TRADESMAN))
-    for _, trade in ipairs(TRADES) do
-        local ok, reason = set_autolabor(trade, tradesmen)
-        table.insert(notes, ok and ('%s minimum %d'):format(trade, tradesmen)
+    local shops = busy_shops()
+    for _, t in ipairs(TRADES) do
+        local trade, busy = t[1], shops[df.workshop_type[t[2]]] or 0
+        local n = math.max(tradesmen, math.min(busy, pop // 8))
+        local ok, reason = set_autolabor(trade, n)
+        table.insert(notes, ok and ('%s minimum %d'):format(trade, n)
                      or ('%s autolabor failed: %s'):format(trade, reason))
     end
     local builders = builders_wanted(pop)
