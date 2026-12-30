@@ -554,9 +554,21 @@ local function builders_wanted(pop)
     return math.max(1, math.min(math.ceil(waiting / WALLS_PER_BUILDER), math.floor(pop / 4)))
 end
 
+-- autolabor keeps one dwarf per trade and adds more only while hands are idle. In a busy
+-- fort of 64 the one weaver was putting up the roof while 19 wounded waited for cloth, and
+-- both masons lay in the hospital.
+local TRADES = {'MASON', 'CARPENTER', 'WEAVER', 'BREWER', 'COOK'}
+local HEADS_PER_TRADESMAN = 20
+
 function tune_labour()
     local notes = {}
     local pop = #citizens()
+    local tradesmen = math.max(1, math.ceil(pop / HEADS_PER_TRADESMAN))
+    for _, trade in ipairs(TRADES) do
+        local ok, reason = set_autolabor(trade, tradesmen)
+        table.insert(notes, ok and ('%s minimum %d'):format(trade, tradesmen)
+                     or ('%s autolabor failed: %s'):format(trade, reason))
+    end
     local builders = builders_wanted(pop)
     local builders_ok, builders_error = set_autolabor('BUILD_CONSTRUCTION', builders)
     if builders_ok then

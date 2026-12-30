@@ -61,6 +61,15 @@ do
     local mine
     for _, call in ipairs(calls) do if call[2] == 'MINE' then mine = call[3] end end
     check('seven picks on seven dwarves does not mean seven miners', mine == '4', mine)
+    local function weavers()
+        local n
+        for _, call in ipairs(calls) do if call[2] == 'WEAVER' then n = call[3] end end
+        return n
+    end
+    check('one of each trade is enough for seven', weavers() == '1', weavers())
+    for i = 8, 64 do table.insert(citizens, {id = i}) end
+    env.tune_labour()
+    check('sixty-four need more than one weaver', weavers() == '4', weavers())
 end
 
 -- The surface stairs: workshops placed before them cut the fort in half.
@@ -120,7 +129,7 @@ do
         end
     end
 
-    check('submits mining, woodcutting, herbalist, planting and building targets', #calls == 5,
+    check('submits five labours and five trades', #calls == 10,
           tostring(#calls))
     -- The minimum must match the picks too: autolabor will not add a second,
     -- unskilled miner on its own, and the spare pick lies on the floor.
@@ -146,7 +155,7 @@ do
     local w, env, calls = fresh(7)
     local notes = env.tune_labour()
     check('non-CR_OK results produce one warning per target labor',
-          #notes == 5 and #calls == 5,
+          #notes == 10 and #calls == 10,
           ('notes=%d calls=%d'):format(#notes, #calls))
     local warnings = {}
     for _, message in ipairs(notes) do
@@ -155,7 +164,7 @@ do
         end
     end
     check('all rejected autolabor commands are explicitly identified',
-          #warnings == 5 and table.concat(warnings, ' '):find('command returned 7', 1, true) ~= nil,
+          #warnings == 10 and table.concat(warnings, ' '):find('command returned 7', 1, true) ~= nil,
           table.concat(warnings, ' | '))
 end
 
@@ -170,7 +179,7 @@ do
         end
     end
     check('thrown command errors are converted into labor warnings',
-          #warnings == 5 and table.concat(warnings, ' '):find('simulated RPC failure', 1, true) ~= nil)
+          #warnings == 10 and table.concat(warnings, ' '):find('simulated RPC failure', 1, true) ~= nil)
 end
 
 -- Background tuning must preserve failures for the state/dashboard reporter.
