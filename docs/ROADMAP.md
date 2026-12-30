@@ -44,9 +44,12 @@ seen in a running fort and is now handled there without help.
    Offices and bedrooms have their own module; dining room, tombs and barracks do not.
 3. **Wasted orders:** gem cutting without gems, meals without ingredients, slabs waiting in a shop
    somebody else needs.
-4. **Not yet seen live:** buying barrels and cloth from a caravan, farm plots on the surface, the plan
-   falling back to its saved copy after a crash.
-5. From the older list: justice (3.3), targeted mining (3.4), the arbiter (3.7).
+4. **Not yet seen live:** buying barrels and cloth from a caravan, farm plots on the surface, moving on
+   after a second full wait, `/guildhall3` (dry run only).
+5. **Two bundled repairs fail when they find something to repair:** `fix/empty-wheelbarrows` and
+   `fix/general-strike` call things this DFHack does not have (`getReadableDescription`,
+   `building_item_role_type`), so a stone stuck in a wheelbarrow stays there.
+6. From the older list: justice (3.3), targeted mining (3.4), the arbiter (3.7).
 
 ---
 
