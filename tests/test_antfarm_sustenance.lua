@@ -17,7 +17,7 @@ end
 
 local function fresh(command_result)
     local w = stub.new()
-    w.df.item_type = {WEAPON = 1, TOOL = 2}
+    w.df.item_type = {WEAPON = 1, TOOL = 2, DRINK = 3, PLANT = 4, SEEDS = 5}
     w.df.building_type = {Civzone = 1, Workshop = 2}
     w.df.workshop_type = {Still = 1, Kitchen = 2, Farmers = 3}
     w.df.civzone_type = {ActivityZone = 1}
@@ -37,8 +37,9 @@ local function fresh(command_result)
     return w, env, calls
 end
 
-local function add_tool(w, subtype)
+local function add_tool(w, subtype, flags)
     table.insert(w.df.global.world.items.all, {
+        flags = flags or {},
         getType = function() return w.df.item_type.WEAPON end,
         subtype = {id = subtype},
     })
@@ -119,7 +120,7 @@ do
         end
     end
 
-    check('submits mining, woodcutting, herbalist and planting targets', #calls == 4,
+    check('submits mining, woodcutting, herbalist, planting and building targets', #calls == 5,
           tostring(#calls))
     -- The minimum must match the picks too: autolabor will not add a second,
     -- unskilled miner on its own, and the spare pick lies on the floor.
@@ -145,7 +146,7 @@ do
     local w, env, calls = fresh(7)
     local notes = env.tune_labour()
     check('non-CR_OK results produce one warning per target labor',
-          #notes == 4 and #calls == 4,
+          #notes == 5 and #calls == 5,
           ('notes=%d calls=%d'):format(#notes, #calls))
     local warnings = {}
     for _, message in ipairs(notes) do
@@ -154,7 +155,7 @@ do
         end
     end
     check('all rejected autolabor commands are explicitly identified',
-          #warnings == 4 and table.concat(warnings, ' '):find('command returned 7', 1, true) ~= nil,
+          #warnings == 5 and table.concat(warnings, ' '):find('command returned 7', 1, true) ~= nil,
           table.concat(warnings, ' | '))
 end
 
@@ -169,7 +170,7 @@ do
         end
     end
     check('thrown command errors are converted into labor warnings',
-          #warnings == 4 and table.concat(warnings, ' '):find('simulated RPC failure', 1, true) ~= nil)
+          #warnings == 5 and table.concat(warnings, ' '):find('simulated RPC failure', 1, true) ~= nil)
 end
 
 -- Background tuning must preserve failures for the state/dashboard reporter.
@@ -305,6 +306,145 @@ do
     check('tick runs workshop placement exactly once', placements == 1, tostring(placements))
     check('tick notes the workshop it placed',
           notes:find('placed a Kitchen', 1, true) ~= nil, notes)
+end
+
+-- A fort split over a slow opening fell from 32 drinks to none while this waited for
+-- the plan, and the plan's own still comes months later.
+do
+    local w, env = fresh(0)
+    w.scripts = {antfarm_blueprint = {plan_summary = function()
+        return {anchor = {x = 100, y = 100}, levels = {surface = 72}, step = 4}
+    end}}
+    w.df.global.world.items.other = {WOOD = stub.vector{{flags = {}}}}
+    for i = 1, 7 do table.insert(w.df.global.world.units.active, {id = i, pos = {x = 100, y = 100, z = 72}}) end
+    for x = 60, 140 do for y = 60, 140 do
+        w.set_tile(x, y, 72, w.df.tiletype_material.SOIL, w.df.tiletype_shape.FLOOR)
+    end end
+    local built = {}
+    w.dfhack.buildings = {findAtTile = function() return nil end,
+        constructBuilding = function(o) table.insert(built, o); return {} end}
+    local placed = env.ensure_workshops()
+    check('a thirsty fort gets its still during the opening', #placed == 1 and placed[1] == 'Still', placed[1])
+    local p = built[1].pos
+    check('outside the ground Dreamfort will build on',
+          math.max(math.abs(p.x - 100), math.abs(p.y - 100)) >= 20, p.x .. ',' .. p.y)
+end
+
+local function plant(product, flags)
+    return {flags = flags or {}, product = product}
+end
+
+do
+    local w, env, calls = fresh(0)
+    w.dfhack.matinfo = {decode = function(it)
+        return {material = {reaction_product = {id = stub.vector(it.product and {{value = it.product}} or {})}}}
+    end}
+    for i = 1, 7 do table.insert(w.df.global.world.units.active, {id = i}) end
+    w.df.global.world.items.other = {
+        PLANT = stub.vector{plant('DRINK_MAT'), plant('DRINK_MAT'), plant(nil),
+                            plant('DRINK_MAT', {trader = true}), plant('DRINK_MAT', {in_job = true})},
+        PLANT_GROWTH = stub.vector{plant('DRINK_MAT')}}
+    check('no still, no brewing', env.brew_now() == 0 and #calls == 0)
+    add_still(w, true)
+    check('a dry fort brews the few plants it has', env.brew_now() == 3, env.brew_now())
+    check('plants and fruit are different reactions',
+          calls[1][2]:find('"amount_total":2,"reaction":"BREW_DRINK_FROM_PLANT"', 1, true) ~= nil
+          and calls[2][2]:find('"amount_total":1,"reaction":"BREW_DRINK_FROM_PLANT_GROWTH"', 1, true) ~= nil, calls[1][2])
+    local n = #calls
+    table.insert(w.df.global.world.items.all, {flags = {}, getType = function() return w.df.item_type.DRINK end,
+                                               getStackSize = function() return 500 end})
+    check('a full cellar leaves it to the standing orders', env.brew_now() == 0 and #calls == n)
+end
+
+-- No soil under the fort: the farming level never gets a plot, so plant outside.
+do
+    local w, env = fresh(0)
+    local levels = {surface = 72, farming_mode = 'soil'}
+    w.scripts = {antfarm_blueprint = {plan_summary = function()
+        return {anchor = {x = 100, y = 100}, levels = levels, step = 7}
+    end}}
+    w.df.building_type.FarmPlot = 9
+    for x = 60, 140 do for y = 60, 140 do
+        w.set_tile(x, y, 72, w.df.tiletype_material.SOIL, w.df.tiletype_shape.FLOOR)
+    end end
+    local taken = {}
+    w.dfhack.buildings = {
+        findAtTile = function(p) return taken[p.x .. ',' .. p.y] end,
+        constructBuilding = function(o)
+            local b = {z = o.pos.z, getType = function() return 9 end}
+            for x = o.pos.x, o.pos.x + o.width - 1 do
+                for y = o.pos.y, o.pos.y + o.height - 1 do taken[x .. ',' .. y] = b end
+            end
+            table.insert(w.df.global.world.buildings.all, b)
+            return b
+        end}
+    check('a fort with soil below farms there', env.ensure_outdoor_farms() == 0)
+    levels.farming_mode = 'irrigate'
+    check('one without gets plots on the surface', env.ensure_outdoor_farms() == 6)
+    check('and only once', env.ensure_outdoor_farms() == 0)
+    local inside = false
+    for key in pairs(taken) do
+        local x, y = key:match('(%d+),(%d+)')
+        if math.max(math.abs(x - 100), math.abs(y - 100)) <= 18 then inside = true end
+    end
+    check('none of them where Dreamfort will build', not inside)
+end
+
+-- "125 drink" for a fort with none: all of it stood on a caravan's wagon.
+do
+    local w, env = fresh(0)
+    table.insert(w.df.global.world.units.active, {id = 1})
+    table.insert(w.df.global.world.items.all, {flags = {trader = true}, getType = function() return w.df.item_type.DRINK end,
+                                               getStackSize = function() return 125 end})
+    local r = env.report()
+    check('a caravan\'s drink is not the fort\'s', r.drink == 0 and r.drink_short == true, r.drink)
+end
+
+-- 200 walls with their stone beside them, one builder, and thirty dwarves idle.
+do
+    local w, env, calls = fresh(0)
+    w.df.building_type.Construction = 77
+    for i = 1, 40 do table.insert(w.df.global.world.units.active, {id = i}) end
+    local function builders()
+        for i = #calls, 1, -1 do calls[i] = nil end
+        env.tune_labour()
+        for _, c in ipairs(calls) do if c[2] == 'BUILD_CONSTRUCTION' then return c[3] end end
+    end
+    check('nothing to build, one builder', builders() == '1', builders())
+    for i = 1, 35 do
+        table.insert(w.df.global.world.buildings.all, {getType = function() return 77 end,
+            jobs = stub.vector{{flags = {suspend = i > 25}}}})
+    end
+    check('builders by the walls that can be built', builders() == '3', builders())
+    for i = 1, 200 do
+        table.insert(w.df.global.world.buildings.all, {getType = function() return 77 end,
+            jobs = stub.vector{{flags = {}}}})
+    end
+    check('never more than a quarter of the fort', builders() == '10', builders())
+end
+
+-- 16 of 42 in bed for a year, waiting for a bandage beside 15 spools of thread.
+do
+    local w, env, calls = fresh(0)
+    w.dfhack.matinfo = {decode = function(it) return it.mat end}
+    local function spool(flag, web) return {flags = {spider_web = web}, mat = {material = {flags = {[flag] = true}}}} end
+    w.df.global.world.items.other = {
+        THREAD = stub.vector{spool('THREAD_PLANT'), spool('THREAD_PLANT'), spool('YARN'), spool('SILK', true)},
+        PLANT = stub.vector{{flags = {}, mat = {plant = {flags = {THREAD = true}}, material = {flags = {}}}},
+                            {flags = {}, mat = {plant = {flags = {}}, material = {flags = {}}}}}}
+    table.insert(w.df.global.world.units.active, {id = 1, health = {flags = {rq_dressing = false}}})
+    check('nobody hurt, nothing woven', env.bandages_now() == 0 and #calls == 0)
+    table.insert(w.df.global.world.units.active, {id = 2, health = {flags = {rq_dressing = true}}})
+    check('a wound to dress and no cloth: weave what there is', env.bandages_now() == 4, env.bandages_now())
+    local text = ''
+    for _, c in ipairs(calls) do text = text .. table.concat(c, ' ') end
+    check('by kind of thread', text:find('"amount_total":2,"material_category":["plant"]', 1, true) ~= nil
+          and text:find('"amount_total":1,"material_category":["yarn"]', 1, true) ~= nil, text)
+    check('webs still hanging in a cave are not thread', not text:find('silk', 1, true))
+    check('and stalks are spun into more', text:find('"ProcessPlants","amount_total":1', 1, true) ~= nil)
+    local n = #calls
+    table.insert(w.df.global.world.items.all, {flags = {}, getType = function() return w.df.item_type.CLOTH end})
+    check('with cloth in store it is the doctors\' turn', env.bandages_now() == 0 and #calls == n)
 end
 
 print(('\n%d passed, %d failed'):format(pass, fail))
