@@ -427,9 +427,9 @@ end
 do
     local w, env, calls = fresh(0)
     w.dfhack.matinfo = {decode = function(it) return it.mat end}
-    local function spool(flag, web) return {flags = {spider_web = web}, mat = {material = {flags = {[flag] = true}}}} end
+    local function spool(flag, web, used) return {flags = {spider_web = web}, dimension = used and 14955 or 15000, mat = {material = {flags = {[flag] = true}}}} end
     w.df.global.world.items.other = {
-        THREAD = stub.vector{spool('THREAD_PLANT'), spool('THREAD_PLANT'), spool('YARN'), spool('SILK', true)},
+        THREAD = stub.vector{spool('THREAD_PLANT'), spool('THREAD_PLANT'), spool('YARN'), spool('YARN', false, true), spool('SILK', true)},
         PLANT = stub.vector{{flags = {}, mat = {plant = {flags = {THREAD = true}}, material = {flags = {}}}},
                             {flags = {}, mat = {plant = {flags = {}}, material = {flags = {}}}}}}
     table.insert(w.df.global.world.units.active, {id = 1, health = {flags = {rq_dressing = false}}})
@@ -440,6 +440,7 @@ do
     for _, c in ipairs(calls) do text = text .. table.concat(c, ' ') end
     check('by kind of thread', text:find('"amount_total":2,"material_category":["plant"]', 1, true) ~= nil
           and text:find('"amount_total":1,"material_category":["yarn"]', 1, true) ~= nil, text)
+    check('a spool a suture was cut from is no use to a weaver', not text:find('"amount_total":2,"material_category":["yarn"]', 1, true))
     check('webs still hanging in a cave are not thread', not text:find('silk', 1, true))
     check('and stalks are spun into more', text:find('"ProcessPlants","amount_total":1', 1, true) ~= nil)
     local n = #calls

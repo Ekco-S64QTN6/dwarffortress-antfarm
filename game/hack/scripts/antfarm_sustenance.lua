@@ -418,6 +418,7 @@ end
 local THREADS = {{flag = 'THREAD_PLANT', category = 'plant'},
                  {flag = 'SILK', category = 'silk'}, {flag = 'YARN', category = 'yarn'}}
 local CLOTH_BATCH = 8
+local FULL_SPOOL = 15000    -- a suture takes a little; what is left cannot be woven
 
 local function undressed()
     local n = 0
@@ -437,7 +438,9 @@ function bandages_now()
         local mat = common.usable(threads[i], true) and not threads[i].flags.spider_web
             and dfhack.matinfo.decode(threads[i])
         for _, t in ipairs(mat and THREADS or {}) do
-            if mat.material.flags[t.flag] then spools[t.category] = (spools[t.category] or 0) + 1 end
+            if mat.material.flags[t.flag] and threads[i].dimension >= FULL_SPOOL then
+                spools[t.category] = (spools[t.category] or 0) + 1
+            end
         end
     end
     for i = 0, #plants - 1 do

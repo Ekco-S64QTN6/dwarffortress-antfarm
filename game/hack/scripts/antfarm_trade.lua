@@ -780,6 +780,6 @@ else
     end
     print('antfarm_trade: shopping list')
     for _, w in ipairs(shopping_list()) do
-        print(('   [%d] %-36s %s'):format(w.priority, w.what, w.why))
+        print(('   [%g] %-36s %s'):format(w.priority, w.what, w.why))
     end
 end
