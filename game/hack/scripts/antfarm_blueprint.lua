@@ -1778,6 +1778,35 @@ local AUTO_FRAMES = 30         -- see antfarm_server: 'frames' is the only unit
                                -- that keeps running while the game is paused
 local auto_timer
 local auto_last = 0
+-- Dreamfort moves goods out of its workshops with quantum stockpiles, each fed by a
+-- minecart, and says after five of its blueprints: "remember to assign minecarts". Nobody
+-- did. Blocks piled up in the masons' shops until they barely worked, every full stockpile
+-- stayed full, and 33 of 37 dwarves had nothing to do.
+local CARTS_EVERY_SEC = 60
+local carts_last = 0
+
+function assign_minecarts()
+    local waiting = 0
+    for _, route in ipairs(df.global.ui.hauling.routes) do
+        if #route.stops > 0 and #route.vehicle_ids == 0 then waiting = waiting + 1 end
+    end
+    if waiting == 0 then return 0 end
+    local free = 0
+    for _, v in ipairs(df.global.world.vehicles.all) do
+        if v.route_id == -1 then free = free + 1 end
+    end
+    if free == 0 then return 0 end
+    pcall(dfhack.run_command_silent, 'assign-minecarts all -q')
+    local left = 0
+    for _, route in ipairs(df.global.ui.hauling.routes) do
+        if #route.stops > 0 and #route.vehicle_ids == 0 then left = left + 1 end
+    end
+    if left < waiting then
+        print(('antfarm_blueprint: %d hauling route(s) got a minecart'):format(waiting - left))
+    end
+    return waiting - left
+end
+
 local touch_last = 0
 local redig_last = 0
 
@@ -1870,6 +1899,11 @@ local function auto_tick()
     if now - auto_last >= AUTO_POLL_SEC then
         auto_last = now
         if dfhack.isMapLoaded() and plan.anchor then pcall(ensure_entrance, plan) end
+        if now - carts_last >= CARTS_EVERY_SEC and dfhack.isMapLoaded() and game_is_drivable() then
+            carts_last = now
+            local safe, err = pcall(assign_minecarts)
+            if not safe then dfhack.printerr('antfarm_blueprint: minecarts: ' .. tostring(err)) end
+        end
         if now - touch_last >= TOUCH_UP_SEC and dfhack.isMapLoaded() and game_is_drivable()
                 and not reqscript('antfarm_common').threats().serious then
             touch_last = now

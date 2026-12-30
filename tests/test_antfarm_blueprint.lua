@@ -831,5 +831,27 @@ do
     check('a level given up stays given up', env.redesignate(plan, {'farming'}) == 0)
 end
 
+-- Eight hauling routes, ten minecarts, and nobody to put one on the other.
+do
+    local w, env = fresh()
+    local function route(stops, carts) return {stops = stub.vector(stops), vehicle_ids = stub.vector(carts)} end
+    local routes = {route({{}}, {}), route({{}}, {}), route({}, {})}
+    w.df.global.ui.hauling = {routes = routes}
+    w.df.global.world.vehicles = {all = {{route_id = 4}}}
+    local ran = 0
+    w.dfhack.run_command_silent = function(cmd)
+        if cmd:find('^assign%-minecarts all') then
+            ran = ran + 1
+            for _, r in ipairs(routes) do if #r.stops > 0 and #r.vehicle_ids == 0 then r.vehicle_ids:push(1); break end end
+        end
+        return '', 0
+    end
+    check('without a free minecart nothing is tried', env.assign_minecarts() == 0 and ran == 0)
+    w.df.global.world.vehicles.all[2] = {route_id = -1}
+    check('a free minecart goes to a route that has none', env.assign_minecarts() == 1 and ran == 1)
+    env.assign_minecarts()
+    check('and when all have one, or no stop yet, nothing happens', env.assign_minecarts() == 0 and ran == 2)
+end
+
 print(('\n%d passed, %d failed'):format(pass, fail))
 os.exit(fail == 0 and 0 or 1)
