@@ -19,6 +19,8 @@ seen in a running fort and is now handled there without help.
 | Damp stone under a pond: DF dropped three designations and 100 behind them waited for ever | While a dig gate is shut, the level's blueprint is applied again wherever no water would come in |
 | Buildings lost to a cancelled job or a stockpile were never placed again (roof, walls, doors) | Finished steps are dry-run every ten minutes and touched up |
 | **None of Dreamfort's quantum stockpiles worked**: a player assigns their minecarts by hand. Workshops clogged with finished goods, 33 of 37 dwarves idle | `antfarm_blueprint` puts a free minecart on every route without one; idle fell to under 5 within days |
+| Not one usable log in the first summer, with 1,600 trees standing: nobody marks a tree after the building site is cleared, and `autochop` reads its switch only when a map loads | `antfarm_sustenance` marks the nearest reachable trees outside the fort when logs run low |
+| Two mason's workshops for 200 doors, tables and coffins | Another one goes up while stone work piles up and hands are idle |
 | No animal was ever put on a pasture or a nest box: grazers starved, no wool, no eggs, and `autonestbox` needs one animal assigned before it does anything | `antfarm_locations` puts grazers out to grass, and shows `autonestbox` how with the first hen if there is no grazer |
 | One weaver, one mason and one carpenter for 64 dwarves | Trades follow the population and the number of workshops with work waiting |
 | One builder for 140 walls while a third of the fort was idle | Builders follow the number of waiting walls; the next step whose gate is open goes first |

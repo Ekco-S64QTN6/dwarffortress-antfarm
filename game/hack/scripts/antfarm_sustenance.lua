@@ -633,6 +633,89 @@ local function note(text)
     end
 end
 
+-- After Dreamfort has cleared its building site nobody marks another tree. Two forts ran out
+-- of logs in their first summer with a forest at the door: no beds, no barrels, no buckets.
+-- DFHack's autochop reads its switch only when a map is loaded, so it cannot help a new fort.
+-- Trees over the fort stay: felling one above the farms leaves a hole in the ceiling.
+local FORT_REACH, TREE_REACH = 22, 70
+local LOGS_PER_TREE, TREES_AT_ONCE = 6, 12
+local LOGS_BASE = 40        -- and one more per head
+
+function fell_trees()
+    if opening_in_progress() or common.threats().any or count_tool('ITEM_WEAPON_AXE_BATTLE') == 0 then return 0 end
+    local ax, ay = anchor()
+    local people = citizens()
+    if not ax or #people == 0 then return 0 end
+    local home = {}
+    for _, u in ipairs(people) do
+        local g = common.walk_group(u.pos.x, u.pos.y, u.pos.z)
+        if g ~= 0 then home[g] = true end
+    end
+    -- Only logs somebody can fetch: forty lay on the bottom of a pond and counted as stock.
+    local logs, wood = 0, df.global.world.items.other.WOOD
+    for i = 0, (wood and #wood or 0) - 1 do
+        if common.usable(wood[i], true) then
+            local x, y, z = dfhack.items.getPosition(wood[i])
+            if x and home[common.walk_group(x, y, z)] then logs = logs + 1 end
+        end
+    end
+    local want = LOGS_BASE + #people
+    if logs >= want then return 0 end
+    local marked, trees = 0, {}
+    for _, plant in ipairs(df.global.world.plants.all) do
+        local far = math.max(math.abs(plant.pos.x - ax), math.abs(plant.pos.y - ay))
+        if plant.tree_info and far <= TREE_REACH then
+            if dfhack.designations.canUnmarkPlant(plant) then marked = marked + 1
+            elseif far > FORT_REACH and dfhack.designations.canMarkPlant(plant) then
+                table.insert(trees, {far = far, plant = plant})
+            end
+        end
+    end
+    table.sort(trees, function(a, b) return a.far < b.far end)
+    local n, need = 0, math.min(TREES_AT_ONCE, math.ceil((want - logs) / LOGS_PER_TREE)) - marked
+    for _, t in ipairs(trees) do
+        if n >= need then break end
+        local p, reachable = t.plant.pos, false
+        for dx = -1, 1 do
+            for dy = -1, 1 do
+                if home[common.walk_group(p.x + dx, p.y + dy, p.z)] then reachable = true end
+            end
+        end
+        if reachable and dfhack.designations.markPlant(t.plant) then n = n + 1 end
+    end
+    return n
+end
+
+-- Dreamfort orders a few hundred doors, tables, coffins and statues, and has two to four
+-- mason's workshops for them; a pond where one belongs leaves two. While stone work piles
+-- up and hands are idle, another one goes up on free ground.
+local STONEWORK = {'ConstructDoor', 'ConstructTable', 'ConstructThrone', 'ConstructChest',
+                   'ConstructCabinet', 'ConstructStatue', 'ConstructWeaponRack',
+                   'ConstructArmorStand', 'ConstructCoffin', 'ConstructBlocks'}
+local PIECES_PER_SHOP, IDLE_ENOUGH, HEADS_PER_SHOP = 40, 0.2, 10
+
+function another_mason()
+    if opening_in_progress() or not building_material_on_hand() then return false end
+    local stonework, pieces, shops = {}, 0, 0
+    for _, name in ipairs(STONEWORK) do stonework[df.job_type[name] or name] = true end
+    for _, o in ipairs(df.global.world.manager_orders) do
+        if stonework[o.job_type] and not o.material_category.wood
+                and o.frequency == df.manager_order.T_frequency.OneTime then
+            pieces = pieces + o.amount_left
+        end
+    end
+    for _, b in ipairs(df.global.world.buildings.all) do
+        if b:getType() == df.building_type.Workshop and b.type == df.workshop_type.Masons then
+            shops = shops + 1
+        end
+    end
+    if pieces <= shops * PIECES_PER_SHOP or shops >= #citizens() // HEADS_PER_SHOP
+            or common.idle_share() < IDLE_ENOUGH then
+        return false
+    end
+    return place_building(df.building_type.Workshop, df.workshop_type.Masons) == true
+end
+
 function tick()
     if not dfhack.isMapLoaded() then return end
     local now = (dfhack.getTickCount() or 0) / 1000
@@ -648,6 +731,14 @@ function tick()
     else
         for _, p in ipairs(placed) do note('placed a ' .. p) end
     end
+
+    local ok_trees, trees = pcall(fell_trees)
+    if not ok_trees then note('woodcutting failed: ' .. tostring(trees))
+    elseif trees > 0 then note(('short of logs: marked %d tree(s)'):format(trees)) end
+
+    local ok_mason, mason = pcall(another_mason)
+    if not ok_mason then note('mason\'s workshop failed: ' .. tostring(mason))
+    elseif mason then note('placed a mason\'s workshop: stone work piles up and hands are idle') end
 
     local had_brew = antfarm_sustenance_state.brew_ok
     local ok_brew, brewing, why = pcall(ensure_brew_orders)

@@ -461,5 +461,66 @@ do
     check('with cloth in store it is the doctors\' turn', env.bandages_now() == 0 and #calls == n)
 end
 
+-- 200 doors, tables and coffins on order, two workshops, twenty dwarves with nothing to do.
+do
+    local w, env = fresh(0)
+    w.scripts = {antfarm_blueprint = {plan_summary = function() return {anchor = {x = 100, y = 100}, levels = {surface = 72}, step = 15} end}}
+    w.df.workshop_type.Masons = 9
+    w.df.manager_order = {T_frequency = {OneTime = 0, Daily = 1}}
+    w.df.job_type.ConstructDoor, w.df.job_type.ConstructBed = 201, 202
+    w.df.global.world.items.other = {WOOD = stub.vector{{flags = {}}}}
+    local function order(job, n, freq, wood)
+        return {job_type = job, amount_left = n, frequency = freq, material_category = {wood = wood or false}}
+    end
+    local orders = {order(202, 500, 0), order(201, 500, 1), order(201, 500, 0, true), order(201, 60, 0)}
+    w.df.global.world.manager_orders = orders
+    local function shop() table.insert(w.df.global.world.buildings.all, {type = 9, jobs = {}, getType = function() return w.df.building_type.Workshop end}) end
+    shop(); shop()
+    w.dfhack.units.isAdult = function() return true end
+    for i = 1, 46 do table.insert(w.df.global.world.units.active, {id = i, job = {current_job = i > 20 and {} or nil}}) end
+    local placed = 0
+    env.place_building = function(_, kind) if kind == 9 then placed = placed + 1; shop(); return true end end
+    check('beds, daily orders and wooden doors are no work for a mason', env.another_mason() == false and placed == 0)
+    orders[5] = order(201, 50, 0)
+    check('stone work piles up: another workshop', env.another_mason() == true and placed == 1)
+    check('three are enough for that', env.another_mason() == false)
+    orders[6] = order(201, 900, 0)
+    check('one for ten dwarves at most', env.another_mason() == true and env.another_mason() == false, placed)
+    for _, u in ipairs(w.df.global.world.units.active) do u.job.current_job = {} end
+    table.remove(w.df.global.world.buildings.all)
+    check('and none while everybody is busy', env.another_mason() == false)
+end
+
+-- No log left in the first summer, and a forest at the door.
+do
+    local w, env = fresh(0)
+    w.scripts = {antfarm_blueprint = {plan_summary = function() return {anchor = {x = 100, y = 100}, levels = {surface = 9}, step = 15} end}}
+    for i = 1, 10 do table.insert(w.df.global.world.units.active, {id = i, pos = {x = 100, y = 100, z = 9}}) end
+    for x = 60, 200 do for y = 98, 102 do
+        w.block_at(x, y, 9).walkable[x % 16][y % 16] = (x == 150) and 0 or x > 150 and 8 or 7
+    end end
+    local plants, marked = {}, {}
+    w.df.global.world.plants = {all = plants}
+    local function tree(x, shrub) table.insert(plants, {pos = {x = x, y = 100, z = 9}, tree_info = not shrub and {} or nil}) end
+    for _, x in ipairs({140, 110, 130, 135, 125, 160}) do tree(x) end
+    tree(124, true)
+    w.dfhack.designations = {canMarkPlant = function(p) return not marked[p] end, canUnmarkPlant = function(p) return marked[p] or false end,
+                             markPlant = function(p) marked[p] = true; return true end}
+    local function is(x) for p in pairs(marked) do if p.pos.x == x then return true end end return false end
+    local wood = stub.vector{}
+    w.df.global.world.items.other = {WOOD = wood}
+    w.dfhack.items = {getPosition = function(it) return it.x, 100, 9 end}
+    check('without an axe nothing is marked', env.fell_trees() == 0)
+    add_tool(w, 'ITEM_WEAPON_AXE_BATTLE')
+    for _ = 1, 30 do wood:push{flags = {}, x = 105} end
+    for _ = 1, 40 do wood:push{flags = {}, x = 150} end          -- on the bottom of a pond
+    check('twenty short: four trees, the nearest ones', env.fell_trees() == 4 and is(125) and is(130) and is(135) and is(140))
+    check('never one over the fort, across the water, or a shrub', not is(110) and not is(160) and not is(124))
+    check('those marked are counted next time', env.fell_trees() == 0)
+    marked = {}
+    for _ = 1, 20 do wood:push{flags = {}, x = 105} end
+    check('with logs in store the forest stands', env.fell_trees() == 0)
+end
+
 print(('\n%d passed, %d failed'):format(pass, fail))
 if fail > 0 then error(('%d antfarm_sustenance tests failed'):format(fail)) end
